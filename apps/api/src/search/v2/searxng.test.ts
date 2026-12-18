@@ -1,3 +1,4 @@
+/* oxlint-disable typescript/no-unsafe-type-assertion -- partial fixtures for mocked modules */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("axios", () => ({ default: { get: vi.fn() } }));
@@ -8,12 +9,15 @@ import { enginesForQuery, searxng_search, tbsToTimeRange } from "./searxng";
 
 const get = vi.mocked(axios.get);
 
-const page = (...urls: string[]) => ({
+const page = (...urls: Array<string>) => ({
   data: { results: urls.map(url => ({ url, title: url, content: "text" })) },
 });
 const urls = (prefix: string, count: number) =>
   Array.from({ length: count }, (_, i) => `https://${prefix}.example/${i}`);
-const paramsOf = (call: number) => get.mock.calls[call][1]!.params;
+const pageOf = (options: unknown) =>
+  (options as { params: { pageno: number } }).params.pageno;
+const paramsOf = (call: number) =>
+  (get.mock.calls[call][1] as { params: object }).params;
 
 beforeEach(() => {
   get.mockReset();
@@ -64,8 +68,8 @@ describe("searxng_search", () => {
     await searxng_search("новини", { num_results: 5, lang: "en" });
     await searxng_search("news", { num_results: 5, lang: "de" });
     expect(get.mock.calls[0][0]).toBe("http://searxng:8080/search");
-    expect(paramsOf(0).language).toBe("auto");
-    expect(paramsOf(1).language).toBe("de");
+    expect(paramsOf(0)).toMatchObject({ language: "auto" });
+    expect(paramsOf(1)).toMatchObject({ language: "de" });
   });
 
   it("sends the time range, safe search and engine list", async () => {
@@ -74,7 +78,7 @@ describe("searxng_search", () => {
       num_results: 5,
       tbs: "qdr:w",
       safe: true,
-    } as any);
+    });
     expect(paramsOf(0)).toMatchObject({
       time_range: "week",
       safesearch: 2,
@@ -88,29 +92,33 @@ describe("searxng_search", () => {
   it("fetches later pages in parallel, keeps order and drops duplicates", async () => {
     let inFlight = 0;
     let maxInFlight = 0;
-    const pages: Record<number, string[]> = {
-      1: urls("one", 20),
-      2: ["https://one.example/0", ...urls("two", 19)],
-      3: urls("three", 20),
-    };
+    const pages = [
+      urls("one", 20),
+      ["https://one.example/0", ...urls("two", 19)],
+      urls("three", 20),
+    ];
     get.mockImplementation(async (_url, options) => {
       maxInFlight = Math.max(maxInFlight, ++inFlight);
-      const n = options!.params.pageno;
-      await new Promise(r => setTimeout(r, n === 2 ? 20 : 5));
+      const n = pageOf(options);
+      await new Promise(r => {
+        setTimeout(r, n === 2 ? 20 : 5);
+      });
       inFlight--;
-      return page(...pages[n]);
+      return page(...pages[n - 1]);
     });
 
     const { web } = await searxng_search("news", { num_results: 55 });
     expect(web!.map(r => r.url)).toEqual(
-      [...pages[1], ...urls("two", 19), ...pages[3]].slice(0, 55),
+      [...pages[0], ...urls("two", 19), ...pages[2]].slice(0, 55),
     );
     expect(maxInFlight).toBe(2);
   });
 
   it("keeps the first page when a later page fails", async () => {
     get.mockImplementation(async (_url, options) => {
-      if (options!.params.pageno > 1) throw new Error("engine down");
+      if (pageOf(options) > 1) {
+        throw new Error("engine down");
+      }
       return page(...urls("one", 20));
     });
     const { web } = await searxng_search("news", { num_results: 40 });

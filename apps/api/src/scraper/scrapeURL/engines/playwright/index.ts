@@ -1,14 +1,18 @@
 import { z } from "zod";
 import { config } from "../../../../config";
-import { EngineScrapeResult } from "..";
-import { Meta } from "../..";
+import type { EngineScrapeResult } from "..";
+import type { Meta } from "../..";
 import { robustFetch } from "../../lib/fetch";
 import { getInnerJson } from "@mendable/firecrawl-rs";
+import {
+  isDirectMarkdownContentType,
+  withMarkdownNegotiationHeaders,
+} from "../../lib/markdownOptions";
 import { ActionError } from "../../error";
 
 // Action types the self-hosted playwright-service can run. screenshot and pdf
 // still need Fire Engine.
-const PLAYWRIGHT_SUPPORTED_ACTIONS = new Set([
+const PLAYWRIGHT_SUPPORTED_ACTIONS = new Set<string>([
   "wait",
   "scroll",
   "click",
@@ -21,6 +25,11 @@ const PLAYWRIGHT_SUPPORTED_ACTIONS = new Set([
 export async function scrapeURLWithPlaywright(
   meta: Meta,
 ): Promise<EngineScrapeResult> {
+  const microserviceUrl = config.PLAYWRIGHT_MICROSERVICE_URL;
+  if (!microserviceUrl) {
+    throw new Error("PLAYWRIGHT_MICROSERVICE_URL is not configured");
+  }
+
   const actions = meta.options.actions ?? [];
   const unsupported = actions.find(
     a => !PLAYWRIGHT_SUPPORTED_ACTIONS.has(a.type),
@@ -31,16 +40,25 @@ export async function scrapeURLWithPlaywright(
     );
   }
 
+  const waitAfterLoad =
+    typeof meta.options.waitFor === "number" ? meta.options.waitFor : 0;
+  const checkSelector =
+    typeof meta.options.waitFor === "string" ? meta.options.waitFor : undefined;
+
   const response = await robustFetch({
-    url: config.PLAYWRIGHT_MICROSERVICE_URL!,
+    url: microserviceUrl,
     headers: {
       "Content-Type": "application/json",
     },
     body: {
       url: meta.rewrittenUrl ?? meta.url,
-      wait_after_load: meta.options.waitFor,
+      wait_after_load: waitAfterLoad,
+      check_selector: checkSelector,
       timeout: meta.abort.scrapeTimeout(),
-      headers: meta.options.headers,
+      headers: withMarkdownNegotiationHeaders(
+        meta.options.headers,
+        meta.options.formats,
+      ),
       skip_tls_verification: meta.options.skipTlsVerification,
       ...(actions.length > 0 && { actions }),
       // Self-host persistent login profile (storageState on the service).
@@ -58,6 +76,7 @@ export async function scrapeURLWithPlaywright(
       pageStatusCode: z.number(),
       pageError: z.string().optional(),
       contentType: z.string().optional(),
+      etag: z.string().optional(),
       // Optional: older playwright-service builds don't send it.
       url: z.string().optional(),
       actions: z
@@ -69,11 +88,7 @@ export async function scrapeURLWithPlaywright(
         })
         .optional(),
       actionError: z
-        .object({
-          index: z.number(),
-          type: z.string(),
-          message: z.string(),
-        })
+        .object({ index: z.number(), type: z.string(), message: z.string() })
         .optional(),
     }),
     mock: meta.mock,
@@ -86,7 +101,13 @@ export async function scrapeURLWithPlaywright(
     );
   }
 
+  const isDirectMarkdown = isDirectMarkdownContentType(response.contentType);
   if (response.contentType?.includes("application/json")) {
+    response.content = await getInnerJson(response.content);
+  } else if (
+    isDirectMarkdown &&
+    looksLikeChromiumPreWrapper(response.content)
+  ) {
     response.content = await getInnerJson(response.content);
   }
 
@@ -96,9 +117,11 @@ export async function scrapeURLWithPlaywright(
     // requested URL for older services or a non-http(s) value (about:blank).
     url: landedHttpUrl(response.url) ?? meta.rewrittenUrl ?? meta.url,
     html: response.content,
+    markdown: isDirectMarkdown ? response.content : undefined,
     statusCode: response.pageStatusCode,
     error: response.pageError,
     contentType: response.contentType,
+    etag: response.etag?.trim() || undefined,
     ...(response.actions && {
       actions: {
         screenshots: [],
@@ -112,8 +135,24 @@ export async function scrapeURLWithPlaywright(
   };
 }
 
+function looksLikeChromiumPreWrapper(content: string): boolean {
+  const trimmed = content.trim();
+  const head = trimmed.slice(0, 512).toLowerCase();
+  const tail = trimmed.slice(-256).toLowerCase();
+  return (
+    head.startsWith("<html") &&
+    head.includes('<meta name="color-scheme" content="light dark">') &&
+    head.includes("<body") &&
+    head.includes("<pre") &&
+    tail.includes("</pre>") &&
+    tail.endsWith("</html>")
+  );
+}
+
 function landedHttpUrl(url: string | undefined): string | undefined {
-  if (!url) return undefined;
+  if (!url) {
+    return undefined;
+  }
   try {
     const { protocol } = new URL(url);
     return protocol === "http:" || protocol === "https:" ? url : undefined;
@@ -123,12 +162,15 @@ function landedHttpUrl(url: string | undefined): string | undefined {
 }
 
 export function playwrightMaxReasonableTime(meta: Meta): number {
+  const waitMs =
+    typeof meta.options.waitFor === "string"
+      ? 10_000
+      : (meta.options.waitFor ?? 0);
   // Budget explicit waits, plus a few seconds per other action for the
   // post-action network settle (scroll/click/press wait up to 3s each).
-  const actionTime = (meta.options.actions ?? []).reduce(
-    (acc, a) =>
-      acc + (a.type === "wait" ? (a.milliseconds ?? 1000) : 3000),
+  const actionMs = (meta.options.actions ?? []).reduce(
+    (acc, a) => acc + (a.type === "wait" ? (a.milliseconds ?? 1000) : 3000),
     0,
   );
-  return (meta.options.waitFor ?? 0) + actionTime + 30000;
+  return waitMs + actionMs + 30_000;
 }

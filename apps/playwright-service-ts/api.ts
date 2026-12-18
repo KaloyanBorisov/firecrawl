@@ -341,15 +341,25 @@ const scrapePage = async (
     content = await page.content(),
     landedUrl = page.url();
   let ct: string | undefined = undefined;
+  let etag: string | undefined = undefined;
   if (response) {
     headers = await response.allHeaders();
     ct = Object.entries(headers).find(
       ([key]) => key.toLowerCase() === 'content-type',
     )?.[1];
+    const mediaType = ct?.split(';')[0]?.trim().toLowerCase();
+    const rawEtag = Object.entries(headers).find(
+      ([key]) => key.toLowerCase() === 'etag',
+    )?.[1];
+    const trimmedEtag = rawEtag?.trim();
+    if (trimmedEtag) {
+      etag = trimmedEtag;
+    }
     if (
-      ct &&
-      (ct.toLowerCase().includes('application/json') ||
-        ct.toLowerCase().includes('text/plain'))
+      mediaType === 'application/json' ||
+      mediaType === 'text/plain' ||
+      mediaType === 'text/markdown' ||
+      mediaType === 'text/x-markdown'
     ) {
       content = (await response.body()).toString('utf8'); // TODO: determine real encoding
       landedUrl = response.url();
@@ -366,6 +376,7 @@ const scrapePage = async (
     headers,
     contentType: ct,
     actions: actionResults,
+    etag,
   };
 };
 
@@ -638,6 +649,7 @@ app.post('/scrape', async (req: Request, res: Response) => {
       contentType: result.contentType,
       url: result.url,
       ...(result.actions && { actions: result.actions }),
+      ...(result.etag && { etag: result.etag }),
       ...(pageError && { pageError }),
     });
   } catch (error) {

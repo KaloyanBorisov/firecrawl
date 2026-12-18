@@ -1,28 +1,16 @@
-import { SearchV2Response, SearchResultType } from "../../lib/entities";
-import { config } from "../../config";
-import { fire_engine_search_v2 } from "./fireEngine-v2";
-import { searxng_search } from "./searxng";
-import { ddgSearch } from "./ddgsearch";
-import { Logger } from "winston";
-import { UsOnlyUnavailableError } from "../../scraper/scrapeURL/error";
-
-/**
- * Thrown when every search provider that was tried failed (as opposed to
- * returning no results). Lets the API answer 503 with the reason instead of
- * an empty success that is indistinguishable from "nothing found".
- */
-export class SearchProvidersUnavailableError extends Error {
-  public readonly code = "SEARCH_PROVIDERS_UNAVAILABLE" as const;
-
-  constructor(public readonly providerErrors: string[]) {
-    super(`All search providers failed: ${providerErrors.join("; ")}`);
-    this.name = "SearchProvidersUnavailableError";
-  }
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
+import type { SearchV2Response, SearchResultType } from "../../lib/entities";
+import type { Logger } from "winston";
+import {
+  SearchModeUnavailableError,
+  SearchProvidersUnavailableError,
+  UsOnlyUnavailableError,
+} from "../../scraper/scrapeURL/error";
+import { logger as baseLogger } from "../../lib/logger";
+import type { TeamPlanClass } from "../../service/search-providers";
+import type { RequestContext } from "../../service/request-context";
+import { service } from "../../service";
+import type { SearchQuery } from "../../service";
+import { searchWithProvider } from "../../lib/search-metrics";
 
 export async function search({
   query,
@@ -44,6 +32,8 @@ export async function search({
   includeDomains = undefined,
   excludeDomains = undefined,
   usOnly = false,
+  teamPlanClass = undefined,
+  ctx = undefined,
 }: {
   query: string;
   logger: Logger;
@@ -59,96 +49,97 @@ export async function search({
   proxy?: string;
   sleep_interval?: number;
   timeout?: number;
-  type?: SearchResultType | SearchResultType[];
-  enterprise?: ("default" | "anon" | "zdr")[];
-  includeDomains?: string[];
-  excludeDomains?: string[];
+  type?: SearchResultType | Array<SearchResultType>;
+  enterprise?: Array<"default" | "anon" | "zdr">;
+  includeDomains?: Array<string>;
+  excludeDomains?: Array<string>;
   usOnly?: boolean;
+  /** The team's plan class, when the caller knows it. Omitted, nothing is stated. */
+  teamPlanClass?: TeamPlanClass;
+  /** The context the request runs under, when the caller has one. */
+  ctx?: RequestContext;
 }): Promise<SearchV2Response> {
-  // The fallback backends below take no US-only routing.
-  if (usOnly && !config.FIRE_ENGINE_BETA_URL) {
+  const enabledProviders = service.searchProviders.enabled();
+  const usProviders = usOnly
+    ? enabledProviders.filter(provider => provider.supportsUsOnly === true)
+    : enabledProviders;
+
+  if (usOnly && usProviders.length === 0) {
     throw new UsOnlyUnavailableError(
       "Search is not available for teams restricted to US-only processing on this deployment.",
     );
   }
-  try {
-    if (config.FIRE_ENGINE_BETA_URL) {
-      logger.info("Using fire engine search");
-      const results = await fire_engine_search_v2(query, {
+
+  const needsZdr = enterprise?.includes("zdr") === true;
+  const needsAnon = enterprise?.includes("anon") === true;
+  const providers = usProviders.filter(
+    provider =>
+      (!needsZdr || provider.supportsZdr === true) &&
+      (!needsAnon || provider.supportsAnon === true),
+  );
+
+  if ((needsZdr || needsAnon) && providers.length === 0) {
+    baseLogger.warn(
+      "Search refused: no enabled provider supports the requested modes",
+      {
+        module: "search",
+        method: "search",
         requestId,
-        numResults: num_results,
-        tbs,
-        filter,
-        lang,
-        country,
-        location,
-        safe,
-        type,
-        enterprise,
-        includeDomains,
-        excludeDomains,
+        modes: [needsZdr && "zdr", needsAnon && "anon"].filter(Boolean),
         usOnly,
-      });
-
-      return results;
-    }
-
-    // includeDomains/excludeDomains are enforced on returned URLs only on
-    // the fire engine path above; the fallback providers below receive them
-    // solely as the site: chain baked into the query.
-    const providerErrors: string[] = [];
-    let providersTried = 0;
-
-    if (config.SEARXNG_ENDPOINT) {
-      providersTried += 1;
-      logger.info("Using searxng search");
-      try {
-        const results = await searxng_search(query, {
-          num_results,
-          tbs,
-          filter,
-          lang,
-          country,
-          location,
-          safe,
-        });
-        if (results.web && results.web.length > 0) return results;
-        logger.info("SearXNG returned no results, falling back to DuckDuckGo");
-      } catch (error) {
-        providerErrors.push(`SearXNG: ${errorMessage(error)}`);
-      }
-    }
-
-    providersTried += 1;
-    logger.info("Using DuckDuckGo search");
-    try {
-      const ddgResults = await ddgSearch(query, num_results, {
-        tbs,
-        lang,
-        country,
-        proxy,
-        timeout,
-      });
-      if (ddgResults.web && ddgResults.web.length > 0) return ddgResults;
-    } catch (error) {
-      providerErrors.push(`DuckDuckGo: ${errorMessage(error)}`);
-    }
-
-    // Every provider errored: report it instead of an empty "success".
-    if (providerErrors.length === providersTried) {
-      throw new SearchProvidersUnavailableError(providerErrors);
-    }
-
-    // At least one provider answered and genuinely found nothing.
-    return {};
-  } catch (error) {
-    if (error instanceof SearchProvidersUnavailableError) {
-      logger.error("All search providers failed", {
-        errors: error.providerErrors,
-      });
-      throw error;
-    }
-    logger.error(`Error in search function`, { error });
-    return {};
+        enabledProviders: enabledProviders.map(provider => provider.name),
+      },
+    );
+    throw new SearchModeUnavailableError();
   }
+
+  const searchQuery: SearchQuery = {
+    query,
+    logger,
+    requestId,
+    advanced,
+    numResults: num_results,
+    tbs,
+    filter,
+    lang,
+    country,
+    location,
+    safe,
+    proxy,
+    sleepInterval: sleep_interval,
+    timeout,
+    type,
+    enterprise,
+    includeDomains,
+    excludeDomains,
+    usOnly,
+    teamPlanClass,
+    ctx,
+  };
+
+  const providerErrors: Array<string> = [];
+  for (const provider of providers) {
+    try {
+      const result = await searchWithProvider(provider, searchQuery);
+      if (result !== null) {
+        return result;
+      }
+    } catch (error: unknown) {
+      // A failed provider must not hide the ones after it.
+      logger.error(`Error in search function`, { error });
+      providerErrors.push(
+        `${provider.name}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  // Every provider errored: report it instead of an empty "success".
+  if (providers.length > 0 && providerErrors.length === providers.length) {
+    throw new SearchProvidersUnavailableError(
+      `All search providers failed: ${providerErrors.join("; ")}`,
+    );
+  }
+
+  // At least one provider answered and genuinely found nothing.
+  return {};
 }

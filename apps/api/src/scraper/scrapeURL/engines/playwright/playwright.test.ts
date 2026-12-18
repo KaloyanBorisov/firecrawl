@@ -1,26 +1,28 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+/* oxlint-disable typescript/no-unsafe-type-assertion, quality/no-chained-type-assertions -- partial fixtures for mocked modules */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { env } = vi.hoisted(() => {
   // Read when the engine list is built, at import time.
   process.env.PLAYWRIGHT_MICROSERVICE_URL = "http://playwright:3000/scrape";
-  delete process.env.FIRE_ENGINE_BETA_URL;
   return { env: process.env };
 });
-vi.mock("../../lib/fetch", async importOriginal => ({
-  ...(await importOriginal<typeof import("../../lib/fetch")>()),
-  robustFetch: vi.fn(),
-}));
+vi.mock("../../lib/fetch", () => ({ robustFetch: vi.fn() }));
 
+import type { z } from "zod";
+import type { Meta } from "../..";
 import { scrapeOptions } from "../../../../controllers/v2/types";
 import { logger } from "../../../../lib/logger";
-import { buildFallbackList } from "..";
+import { createService, replaceService } from "../../../../service/service";
+import { buildFallbackList, coreEngines } from "..";
+import { coreEngineFeatures } from "../metadata";
 import { ActionError } from "../../error";
 import { robustFetch } from "../../lib/fetch";
 import { playwrightMaxReasonableTime, scrapeURLWithPlaywright } from ".";
 
 const fetchMock = vi.mocked(robustFetch);
 
-const metaFor = (options: object, flags: string[] = []) =>
+type Options = z.input<typeof scrapeOptions>;
+const metaFor = (options: Options, flags: Array<string> = []) =>
   ({
     id: "test",
     url: "https://example.com",
@@ -29,10 +31,11 @@ const metaFor = (options: object, flags: string[] = []) =>
     featureFlags: new Set(flags),
     logger,
     mock: null,
-    abort: { scrapeTimeout: () => 30000, asSignal: () => undefined },
-  }) as any;
+    abort: { scrapeTimeout: () => 30_000, asSignal: () => undefined },
+  }) as unknown as Meta;
 
-const sentBody = () => (fetchMock.mock.calls[0][0] as any).body;
+const sentBody = () =>
+  fetchMock.mock.calls[0][0].body as { actions?: unknown; profile?: unknown };
 
 beforeEach(() => {
   fetchMock.mockReset();
@@ -46,13 +49,13 @@ beforeEach(() => {
 describe("playwright engine", () => {
   it("forwards actions and the login profile to the service", async () => {
     const actions = [
-      { type: "scroll", direction: "down" },
-      { type: "wait", milliseconds: 500 },
+      { type: "scroll" as const, direction: "down" as const },
+      { type: "wait" as const, milliseconds: 500 },
     ];
     await scrapeURLWithPlaywright(
       metaFor({ actions, profile: { name: "site", saveChanges: false } }),
     );
-    expect((fetchMock.mock.calls[0][0] as any).url).toBe(
+    expect(fetchMock.mock.calls[0][0].url).toBe(
       env.PLAYWRIGHT_MICROSERVICE_URL,
     );
     expect(sentBody().actions).toMatchObject(actions);
@@ -105,7 +108,7 @@ describe("playwright engine", () => {
   });
 
   it("budgets time for waits and actions", () => {
-    expect(playwrightMaxReasonableTime(metaFor({}))).toBe(30000);
+    expect(playwrightMaxReasonableTime(metaFor({}))).toBe(30_000);
     expect(
       playwrightMaxReasonableTime(
         metaFor({
@@ -113,13 +116,33 @@ describe("playwright engine", () => {
           actions: [{ type: "wait", milliseconds: 2000 }, { type: "scroll" }],
         }),
       ),
-    ).toBe(36000);
+    ).toBe(36_000);
   });
 });
 
+const engines = async (options: Options, flags: Array<string> = []) =>
+  (await buildFallbackList(metaFor(options, flags))).map(x => x.engine);
+
 describe("engine selection without Fire Engine", () => {
-  const engines = async (options: object, flags: string[] = []) =>
-    (await buildFallbackList(metaFor(options, flags))).map(x => x.engine);
+  beforeEach(() => {
+    replaceService(
+      createService(
+        { modules: {}, extensions: [] },
+        {
+          core: {
+            name: "core",
+            engines: coreEngines,
+            engineFeatures: coreEngineFeatures,
+          },
+          logger: { error: vi.fn() },
+        },
+      ),
+    );
+  });
+
+  afterEach(() => {
+    replaceService(undefined);
+  });
 
   it("runs actions on playwright only", async () => {
     const list = await buildFallbackList(
