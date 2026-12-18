@@ -1,0 +1,281 @@
+// End-to-end tests for the self-host features of the service: page actions,
+// persistent login profiles, media blocking and the page wait mode. Starts the
+// real service and Chromium against a local site.
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { ChildProcess, spawn } from 'node:child_process';
+import { promises as fs } from 'node:fs';
+import http from 'node:http';
+import { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+const ACTIONS_PAGE = `<!doctype html><title>Actions page</title>
+<button id="more" onclick="add('clicked')">more</button>
+<button class="each" onclick="add('each-1')">1</button>
+<button class="each" onclick="add('each-2')">2</button>
+<input id="q" onkeydown="if (event.key === 'Enter') add('typed:' + this.value)">
+<div id="out"></div><div style="height:5000px"></div>
+<script>
+  function add(t) { const p = document.createElement('p'); p.textContent = t; out.append(p); }
+  addEventListener('scroll', () => add('scrolled'), { once: true });
+  setTimeout(() => { const d = document.createElement('div'); d.id = 'late'; d.textContent = 'late'; document.body.append(d); }, 300);
+</script>`;
+
+let site: http.Server;
+let siteUrl: string;
+let dir: string;
+let service: ChildProcess;
+let serviceUrl: string;
+let logs = '';
+let requested: string[] = [];
+const openSockets = new Set<http.ServerResponse>();
+
+const freePort = async () => {
+  const s = http.createServer().listen(0, '127.0.0.1');
+  await new Promise((r) => s.once('listening', r));
+  const { port } = s.address() as AddressInfo;
+  await new Promise((r) => s.close(r));
+  return port;
+};
+
+const scrape = async (body: object) => {
+  const res = await fetch(`${serviceUrl}/scrape`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ timeout: 10000, ...body }),
+  });
+  return { status: res.status, body: (await res.json()) as any };
+};
+
+const readProfile = async (name: string) =>
+  JSON.parse(await fs.readFile(path.join(dir, `${name}.json`), 'utf8'));
+
+const seedProfile = (name: string, value: string) =>
+  fs.writeFile(
+    path.join(dir, `${name}.json`),
+    JSON.stringify({
+      cookies: [
+        {
+          name: 'sid',
+          value,
+          domain: '127.0.0.1',
+          path: '/',
+          expires: -1,
+          httpOnly: true,
+          secure: false,
+          sameSite: 'Lax',
+        },
+      ],
+      origins: [],
+    }),
+  );
+
+before(async () => {
+  site = http.createServer((req, res) => {
+    const url = new URL(req.url!, 'http://site');
+    requested.push(url.pathname);
+    const html = (body: string, headers: http.OutgoingHttpHeaders = {}, status = 200) =>
+      res.writeHead(status, { 'Content-Type': 'text/html', ...headers }).end(body);
+    switch (url.pathname) {
+      case '/actions':
+        return html(ACTIONS_PAGE);
+      case '/whoami':
+        return html(`<p>cookie=[${req.headers.cookie ?? ''}]</p>`);
+      case '/refresh':
+        return html('<p>refreshed</p>', { 'Set-Cookie': 'sid=fresh; Path=/; Max-Age=3600' });
+      case '/denied':
+        return html('<p>denied</p>', { 'Set-Cookie': 'sid=; Path=/; Max-Age=0' }, 403);
+      case '/private':
+        return html('', { Location: '/login', 'Set-Cookie': 'sid=anon; Path=/; Max-Age=3600' }, 302);
+      case '/login':
+        return html('<p>please sign in</p>');
+      case '/media':
+        return html(
+          '<link rel="stylesheet" href="/style.css"><img src="/photo.jpg?w=800"><img src="/cdn/image-without-extension">' +
+            '<video src="/clip.mp4"></video><script src="/app.js"></script>',
+        );
+      case '/app.js':
+        return res
+          .writeHead(200, { 'Content-Type': 'text/javascript' })
+          .end("document.body.append('script ran')");
+      case '/style.css':
+        return res.writeHead(200, { 'Content-Type': 'text/css' }).end('body{color:red}');
+      case '/slow':
+        return html('<p>parsed</p><iframe src="/never"></iframe>');
+      case '/never':
+        openSockets.add(res); // never answered: the load event never fires
+        return;
+      default:
+        return res.writeHead(404).end();
+    }
+  });
+  site.listen(0, '127.0.0.1');
+  await new Promise((r) => site.once('listening', r));
+  siteUrl = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'service-profiles-'));
+  const port = await freePort();
+  serviceUrl = `http://127.0.0.1:${port}`;
+  const { PAGE_WAIT_UNTIL: _unset, PROXY_SERVER: _proxy, ...env } = process.env;
+  service = spawn(process.execPath, ['--import', 'tsx', 'api.ts'], {
+    cwd: path.join(__dirname, '..'),
+    env: {
+      ...env,
+      PORT: String(port),
+      ALLOW_LOCAL_WEBHOOKS: 'true',
+      BLOCK_MEDIA: 'true',
+      PROFILES_DIR: dir,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  service.stdout!.on('data', (d) => (logs += d));
+  service.stderr!.on('data', (d) => (logs += d));
+  for (let i = 0; ; i++) {
+    if (logs.includes('Server is running')) break;
+    if (i > 300 || service.exitCode !== null) {
+      throw new Error(`playwright service did not start:\n${logs}`);
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+});
+
+after(async () => {
+  for (const res of openSockets) res.destroy();
+  service?.kill('SIGINT');
+  site?.closeAllConnections();
+  site?.close();
+  if (dir) await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('runs every supported action in order and returns their results', async () => {
+  const { status, body } = await scrape({
+    url: `${siteUrl}/actions`,
+    actions: [
+      { type: 'wait', selector: '#late' },
+      { type: 'scrape' },
+      { type: 'click', selector: '#more' },
+      { type: 'click', selector: '.each', all: true },
+      { type: 'click', selector: '#q' },
+      { type: 'write', text: 'hello' },
+      { type: 'press', key: 'Enter' },
+      { type: 'scroll', direction: 'down' },
+      { type: 'wait', milliseconds: 50 },
+      { type: 'executeJavascript', script: 'return document.title' },
+      { type: 'executeJavascript', script: 'return await Promise.resolve(41 + 1)' },
+    ],
+  });
+  assert.equal(status, 200);
+  assert.equal(body.pageStatusCode, 200);
+  for (const text of ['clicked', 'each-1', 'each-2', 'typed:hello', 'scrolled']) {
+    assert.ok(body.content.includes(`<p>${text}</p>`), text);
+  }
+  assert.equal(body.actions.scrapes.length, 1);
+  assert.equal(body.actions.scrapes[0].url, `${siteUrl}/actions`);
+  // Taken mid-sequence: after the wait, before the first click.
+  assert.ok(body.actions.scrapes[0].html.includes('id="late"'));
+  assert.ok(!body.actions.scrapes[0].html.includes('<p>clicked</p>'));
+  assert.deepEqual(body.actions.javascriptReturns, [
+    { type: 'string', value: 'Actions page' },
+    { type: 'number', value: 42 },
+  ]);
+});
+
+test('a scrape without actions has no actions field', async () => {
+  const { body } = await scrape({ url: `${siteUrl}/whoami` });
+  assert.equal('actions' in body, false);
+});
+
+test('reports the failing action instead of a partial page', async () => {
+  const { status, body } = await scrape({
+    url: `${siteUrl}/actions`,
+    timeout: 1500,
+    actions: [{ type: 'scroll' }, { type: 'click', selector: '#missing' }],
+  });
+  assert.equal(status, 200);
+  assert.equal(body.content, '');
+  assert.equal(body.actionError.index, 1);
+  assert.equal(body.actionError.type, 'click');
+});
+
+test('rejects unsupported actions before opening a page', async () => {
+  const { status, body } = await scrape({
+    url: `${siteUrl}/actions`,
+    actions: [{ type: 'screenshot' }],
+  });
+  assert.equal(status, 400);
+  assert.equal(body.code, 'UNSUPPORTED_ACTION');
+  assert.equal(body.actionType, 'screenshot');
+});
+
+test('loads a saved profile, and only for the request that names it', async () => {
+  await seedProfile('loads', 'secret-token');
+  const named = await scrape({ url: `${siteUrl}/whoami`, profile: { name: 'loads' } });
+  assert.ok(named.body.content.includes('cookie=[sid=secret-token]'));
+  const anonymous = await scrape({ url: `${siteUrl}/whoami` });
+  assert.ok(anonymous.body.content.includes('cookie=[]'));
+  assert.ok(!logs.includes('secret-token'), 'cookie values must not be logged');
+});
+
+test('creates a new profile and reuses it on the next scrape', async () => {
+  await scrape({ url: `${siteUrl}/refresh`, profile: { name: 'created' } });
+  assert.equal((await readProfile('created')).cookies[0].value, 'fresh');
+  const next = await scrape({ url: `${siteUrl}/whoami`, profile: { name: 'created' } });
+  assert.ok(next.body.content.includes('cookie=[sid=fresh]'));
+});
+
+test('saveChanges: false leaves the profile untouched', async () => {
+  await seedProfile('readonly', 'original');
+  await scrape({ url: `${siteUrl}/refresh`, profile: { name: 'readonly', saveChanges: false } });
+  assert.equal((await readProfile('readonly')).cookies[0].value, 'original');
+});
+
+test('error pages and login redirects never overwrite a good session', async () => {
+  await seedProfile('guarded', 'good');
+  const denied = await scrape({ url: `${siteUrl}/denied`, profile: { name: 'guarded' } });
+  assert.equal(denied.body.pageStatusCode, 403);
+  assert.equal((await readProfile('guarded')).cookies[0].value, 'good');
+  const login = await scrape({ url: `${siteUrl}/private`, profile: { name: 'guarded' } });
+  assert.ok(login.body.content.includes('please sign in'));
+  assert.equal((await readProfile('guarded')).cookies[0].value, 'good');
+});
+
+test('rejects profile names that could escape the profiles dir', async () => {
+  for (const name of ['../x', 'A', '', undefined]) {
+    const { status, body } = await scrape({ url: `${siteUrl}/whoami`, profile: { name } });
+    assert.equal(status, 400, String(name));
+    assert.equal(body.code, 'INVALID_PROFILE');
+  }
+});
+
+test('a corrupt profile fails the scrape rather than scraping logged out', async () => {
+  await fs.writeFile(path.join(dir, 'corrupt.json'), '{"foo":1}');
+  const { status } = await scrape({ url: `${siteUrl}/whoami`, profile: { name: 'corrupt' } });
+  assert.equal(status, 500);
+});
+
+test('BLOCK_MEDIA blocks media by resource type but runs scripts and styles', async () => {
+  requested = [];
+  const { body } = await scrape({ url: `${siteUrl}/media`, wait_after_load: 300 });
+  assert.ok(body.content.includes('script ran'));
+  assert.ok(requested.includes('/app.js'));
+  assert.ok(requested.includes('/style.css'));
+  for (const blocked of ['/photo.jpg', '/cdn/image-without-extension', '/clip.mp4']) {
+    assert.ok(!requested.includes(blocked), blocked);
+  }
+});
+
+test('returns at domcontentloaded by default, without waiting for load', async () => {
+  const { status, body } = await scrape({ url: `${siteUrl}/slow`, timeout: 4000 });
+  assert.equal(status, 200);
+  assert.ok(body.content.includes('parsed'));
+});
+
+test('redacts credentials in request logs', async () => {
+  await scrape({
+    url: `${siteUrl}/whoami`,
+    headers: { Authorization: 'Bearer hunter2', Cookie: 'sid=hunter3' },
+  });
+  assert.ok(logs.includes('[REDACTED]'));
+  assert.ok(!logs.includes('hunter2') && !logs.includes('hunter3'));
+});

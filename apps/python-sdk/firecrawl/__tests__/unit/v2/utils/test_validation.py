@@ -455,3 +455,9 @@ class TestPrepareScrapeOptions:
         assert result["minAge"] == 1000
         assert "min_age" not in result
         assert result["maxAge"] == 5000
+
+def test_skip_tls_verification_defaults_to_true():
+    """This fork keeps the pre-#5539 default; an explicit False still wins."""
+    assert prepare_scrape_options(ScrapeOptions())["skipTlsVerification"] is True
+    options = ScrapeOptions(skip_tls_verification=False)
+    assert prepare_scrape_options(options)["skipTlsVerification"] is False
