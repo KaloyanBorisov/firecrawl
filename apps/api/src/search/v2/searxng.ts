@@ -1,6 +1,6 @@
 import axios from "axios";
 import { config } from "../../config";
-import { SearchV2Response, WebSearchResult } from "../../lib/entities";
+import type { SearchV2Response, WebSearchResult } from "../../lib/entities";
 import { logger } from "../../lib/logger";
 
 interface SearchOptions {
@@ -14,21 +14,44 @@ interface SearchOptions {
   page?: number;
 }
 
+interface SearxngApiResult {
+  url: string;
+  title: string;
+  content: string;
+}
+
+interface SearxngApiResponse {
+  results?: Array<SearxngApiResult>;
+}
+
+interface SearxngParams {
+  q: string;
+  language: string;
+  engines: string;
+  categories: string;
+  pageno: number;
+  format: string;
+  safesearch?: number;
+  time_range?: string;
+}
+
 // Firecrawl accepts Google-style tbs values ("qdr:d", "qdr:w", ...) and bare
 // "d"/"w"/"m"/"y". SearXNG only knows day/week/month/year, so the past hour is
 // widened to a day; custom date ranges are not supported and are ignored.
-const TIME_RANGES: Record<string, string> = {
-  h: "day",
-  d: "day",
-  w: "week",
-  m: "month",
-  y: "year",
-};
+const TIME_RANGES = new Map([
+  ["h", "day"],
+  ["d", "day"],
+  ["w", "week"],
+  ["m", "month"],
+  ["y", "year"],
+]);
 
 export function tbsToTimeRange(tbs?: string): string | undefined {
-  if (!tbs) return undefined;
+  if (!tbs) {
+    return undefined;
+  }
   const match = /(?:^|qdr:)([hdwmy])(?:$|[\d,])/.exec(tbs.trim());
-  return match ? TIME_RANGES[match[1]] : undefined;
+  return match ? TIME_RANGES.get(match[1]) : undefined;
 }
 
 // Bing answers Hebrew/Arabic (right-to-left script) queries with unrelated
@@ -37,7 +60,9 @@ const RTL_SCRIPT = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
 const RTL_UNRELIABLE_ENGINES = new Set(["bing"]);
 
 export function enginesForQuery(q: string, engines?: string): string {
-  if (!engines || !RTL_SCRIPT.test(q)) return engines ?? "";
+  if (!engines || !RTL_SCRIPT.test(q)) {
+    return engines ?? "";
+  }
   const kept = engines
     .split(",")
     .map(e => e.trim())
@@ -53,20 +78,20 @@ export async function searxng_search(
   const requestedResults = Math.max(options.num_results, 0);
   const startPage = options.page ?? 1;
 
-  const url = config.SEARXNG_ENDPOINT!;
+  const url = config.SEARXNG_ENDPOINT;
+  if (!url) {
+    return {};
+  }
   const cleanedUrl = url.endsWith("/") ? url.slice(0, -1) : url;
   const finalUrl = cleanedUrl + "/search";
 
-  const timeRange = tbsToTimeRange(options.tbs);
-
-  const fetchPage = async (page: number): Promise<WebSearchResult[]> => {
-    const params = {
-      q: q,
+  const fetchPage = async (page: number): Promise<Array<WebSearchResult>> => {
+    const params: SearxngParams = {
+      q,
       // Firecrawl defaults lang to "en"; forcing that makes engines return
       // English pages for Hebrew/Arabic/Cyrillic queries. Let SearXNG detect
       // the query language unless the caller asked for another language.
-      language:
-        options.lang && options.lang !== "en" ? options.lang : "auto",
+      language: options.lang && options.lang !== "en" ? options.lang : "auto",
       // gl: options.country, //not possible with SearXNG
       // location: options.location, //not possible with SearXNG
       // num: options.num_results, //not possible with SearXNG
@@ -74,23 +99,28 @@ export async function searxng_search(
       categories: config.SEARXNG_CATEGORIES ?? "",
       pageno: page,
       format: "json",
-      // 2 = strict; omitted otherwise so the instance default applies
-      ...(options.safe ? { safesearch: 2 } : {}),
-      ...(timeRange ? { time_range: timeRange } : {}),
     };
+    if (options.safe) {
+      // 2 = strict; omitted otherwise so the instance default applies
+      params.safesearch = 2;
+    }
+    const timeRange = tbsToTimeRange(options.tbs);
+    if (timeRange) {
+      params.time_range = timeRange;
+    }
 
-    const response = await axios.get(finalUrl, {
+    const response = await axios.get<SearxngApiResponse>(finalUrl, {
       headers: {
         "Content-Type": "application/json",
       },
-      params: params,
-      timeout: 15000,
+      params,
+      timeout: 15_000,
     });
 
     const data = response.data;
 
     if (data && Array.isArray(data.results)) {
-      return data.results.map((a: any) => ({
+      return data.results.map(a => ({
         url: a.url,
         title: a.title,
         description: a.content,
@@ -109,12 +139,14 @@ export async function searxng_search(
       1,
       Math.ceil(requestedResults / resultsPerPage),
     );
-    const webResults: WebSearchResult[] = [];
+    const webResults: Array<WebSearchResult> = [];
     const seen = new Set<string>();
     // Pages can overlap (the same URL from different engines/pages).
-    const addPage = (pageResults: WebSearchResult[]) => {
+    const addPage = (pageResults: Array<WebSearchResult>) => {
       for (const r of pageResults) {
-        if (!r.url || seen.has(r.url)) continue;
+        if (!r.url || seen.has(r.url)) {
+          continue;
+        }
         seen.add(r.url);
         webResults.push(r);
       }
@@ -138,9 +170,13 @@ export async function searxng_search(
       );
       for (const page of rest) {
         // Keep page order; stop at the first empty or failed page.
-        if (page.status !== "fulfilled" || page.value.length === 0) break;
+        if (page.status !== "fulfilled" || page.value.length === 0) {
+          break;
+        }
         addPage(page.value);
-        if (webResults.length >= requestedResults) break;
+        if (webResults.length >= requestedResults) {
+          break;
+        }
       }
     }
 
@@ -149,7 +185,7 @@ export async function searxng_search(
           web: webResults.slice(0, requestedResults),
         }
       : {};
-  } catch (error) {
+  } catch (error: unknown) {
     // Let the caller decide: it falls back to DuckDuckGo and reports an error
     // only if every provider failed.
     logger.warn(`SearXNG search failed`, {
