@@ -2,7 +2,10 @@ import type { Logger } from "winston";
 import { config } from "../../config";
 import { withZeroDataRetention } from "../../lib/otel-tracer";
 import { recordError } from "../../lib/otel-errors";
-import { retryUntilAvailable } from "../../lib/dependency-retry";
+import {
+  recordJobOutcome,
+  retryUntilAvailable,
+} from "../../lib/dependency-retry";
 import { classifyRequestOutcome, isTransportableError } from "../../lib/error";
 import { shutdownLogs, shutdownTracing } from "../../otel";
 import { logger as _logger } from "../../lib/logger";
@@ -17,10 +20,6 @@ import { startNodeRuntimeMetrics } from "../../lib/node-runtime-metrics";
 import { service } from "../../service";
 import { initializeEngineForcing } from "../../scraper/WebScraper/utils/engine-forcing";
 import { runProcessStop } from "../../service/service";
-
-// About 30 seconds of retries. The job lock, renewed every 15 seconds while the
-// job runs, expires after a minute.
-const MAX_JOB_STATUS_ATTEMPTS = 6;
 
 export type WorkerQueue = {
   getJobToProcess(
@@ -226,25 +225,13 @@ export async function runNuqWorker(options: {
     // the failure reason) unrecorded for zero-data-retention jobs too.
     const zeroDataRetention = storedZeroDataRetention(job.data) === true;
 
-    // Repeating an update is safe: it only applies while this worker holds the
-    // job's lock. If every attempt fails, the lock expires and the job reruns.
-    const updateJobStatus = async (update: () => Promise<boolean>) => {
-      const updated = await retryUntilAvailable(update, {
-        logger,
-        message: "Could not record the job outcome, retrying",
-        shouldStop: failures => failures >= MAX_JOB_STATUS_ATTEMPTS,
-      });
-      if (!updated?.value) {
-        logger.warn("Could not update job status");
-      }
-    };
-
     await withZeroDataRetention(zeroDataRetention, async () => {
       if (processResult.ok) {
         endJobTimer({ status: "success" });
         const data = processResult.data;
-        await updateJobStatus(() =>
-          options.queue.jobFinish(job.id, jobLock, data, logger),
+        await recordJobOutcome(
+          () => options.queue.jobFinish(job.id, jobLock, data, logger),
+          logger,
         );
       } else {
         endJobTimer({ status: "failed" });
@@ -272,8 +259,9 @@ export async function runNuqWorker(options: {
             : typeof processResult.error === "string"
               ? processResult.error
               : JSON.stringify(processResult.error);
-        await updateJobStatus(() =>
-          options.queue.jobFail(job.id, jobLock, reason, logger),
+        await recordJobOutcome(
+          () => options.queue.jobFail(job.id, jobLock, reason, logger),
+          logger,
         );
       }
     });

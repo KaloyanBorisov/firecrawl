@@ -2,6 +2,10 @@ import type { Logger } from "winston";
 
 const MAX_BACKOFF_MS = 15_000;
 
+// About 30 seconds of retries. A job lock, renewed every 15 seconds while the job
+// runs, expires after a minute.
+const MAX_JOB_STATUS_ATTEMPTS = 6;
+
 /** Delay after the given number of failures in a row: 1s, 2s, 4s, ... 15s. */
 export function dependencyBackoffMs(failuresInARow: number): number {
   return Math.min(1000 * 2 ** (failuresInARow - 1), MAX_BACKOFF_MS);
@@ -36,5 +40,24 @@ export async function retryUntilAvailable<T>(
         setTimeout(resolve, delay);
       });
     }
+  }
+}
+
+/**
+ * Records how a job ended, riding out a short outage. Repeating the update is
+ * safe: it only applies while this worker holds the job's lock. If every
+ * attempt fails, the lock expires and the job runs again.
+ */
+export async function recordJobOutcome(
+  update: () => Promise<boolean>,
+  logger: Pick<Logger, "error" | "warn">,
+): Promise<void> {
+  const updated = await retryUntilAvailable(update, {
+    logger,
+    message: "Could not record the job outcome, retrying",
+    shouldStop: failures => failures >= MAX_JOB_STATUS_ATTEMPTS,
+  });
+  if (!updated?.value) {
+    logger.warn("Could not update job status");
   }
 }

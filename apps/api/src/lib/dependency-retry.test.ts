@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { dependencyBackoffMs, retryUntilAvailable } from "./dependency-retry";
+import {
+  dependencyBackoffMs,
+  recordJobOutcome,
+  retryUntilAvailable,
+} from "./dependency-retry";
 
 describe("retryUntilAvailable", () => {
   beforeEach(() => {
@@ -52,6 +56,18 @@ describe("retryUntilAvailable", () => {
     await vi.advanceTimersByTimeAsync(3000);
     await expect(result).resolves.toBeNull();
     expect(operation).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries recording a job outcome, then leaves it to the lock", async () => {
+    const warn = vi.fn();
+    const update = vi.fn(async () => {
+      throw new Error("down");
+    });
+    const result = recordJobOutcome(update, { error: vi.fn(), warn });
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(result).resolves.toBeUndefined();
+    expect(update).toHaveBeenCalledTimes(6);
+    expect(warn).toHaveBeenCalledWith("Could not update job status");
   });
 
   it("backs off up to 15 seconds", () => {
