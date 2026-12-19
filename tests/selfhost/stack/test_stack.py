@@ -263,7 +263,8 @@ class StackTest(unittest.TestCase):
         time.sleep(15)
         start()
         pages = self.finish_crawl(crawl_id, 240)
-        self.assertEqual(inspect("api", "{{.State.StartedAt}}"), started, "the API restarted")
+        if inspect("api", "{{.State.StartedAt}}") != started:
+            self.fail("the API restarted:\n" + compose("logs", "--tail", "400", "api"))
         self.assertEqual(pages, ["/slow"])
         self.assertEqual(self.finish_crawl(self.start_crawl("/a", limit=1), 180), ["/a"])
 
