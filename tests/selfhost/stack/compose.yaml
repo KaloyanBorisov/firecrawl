@@ -1,0 +1,27 @@
+# Overrides docker-compose.yaml to run locally built images against a fake
+# website and a fake search engine. See test_stack.py.
+services:
+  api:
+    image: firecrawl-api:test
+    pull_policy: never
+    restart: "no"
+    environment:
+      SEARXNG_ENDPOINT: http://site.example.com
+  playwright-service:
+    image: firecrawl-playwright-service:test
+    pull_policy: never
+    restart: "no"
+  nuq-postgres:
+    image: firecrawl-nuq-postgres:test
+    pull_policy: never
+    restart: "no"
+  site:
+    image: firecrawl-api:test
+    pull_policy: never
+    user: root
+    command: node /site/site.js
+    volumes:
+      - ./tests/selfhost/stack:/site:ro
+    networks:
+      backend:
+        aliases: [site.example.com]
