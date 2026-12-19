@@ -140,3 +140,42 @@ jobs:
 
       - name: Unit tests, including this fork's features
         run: pnpm test:core --reporter=default --reporter=github-actions
+
+  stack:
+    name: Full stack, built from this code
+    # Builds the images without publishing them. On main,
+    # build-selfhost-images.yml builds and publishes instead.
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Reads the layer caches that build-selfhost-images.yml writes on main.
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/nuq-postgres
+          load: true
+          tags: firecrawl-nuq-postgres:test
+          cache-from: type=gha,scope=firecrawl-nuq-postgres
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/playwright-service-ts
+          load: true
+          tags: firecrawl-playwright-service:test
+          cache-from: type=gha,scope=firecrawl-playwright-service
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: apps/api
+          load: true
+          tags: firecrawl-api:test
+          cache-from: type=gha,scope=firecrawl-api
+
+      - name: Test the running stack
+        run: python3 tests/selfhost/stack/test_stack.py

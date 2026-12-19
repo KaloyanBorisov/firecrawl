@@ -1,0 +1,157 @@
+"""End-to-end test of the whole self-host stack (API, queue, browser, SearXNG).
+
+Needs the images firecrawl-{api,playwright-service,nuq-postgres}:test. Run from
+the repository root: python3 tests/selfhost/stack/test_stack.py
+Uses its own compose project and port, so a running stack is not affected.
+"""
+
+import json
+import os
+import subprocess
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+PORT = os.environ.get("STACK_TEST_PORT", "13999")
+API = f"http://127.0.0.1:{PORT}"
+SITE = "http://site.example.com"
+COMPOSE = [
+    "docker", "compose", "-p", "fc-stack-test",
+    "--env-file", os.devnull,
+    "-f", "docker-compose.yaml", "-f", "tests/selfhost/stack/compose.yaml",
+]
+# The test website has a private address.
+ENV = {**os.environ, "PORT": PORT, "ALLOW_LOCAL_WEBHOOKS": "true"}
+
+
+def compose(*args, check=True):
+    run = subprocess.run([*COMPOSE, *args], cwd=ROOT, env=ENV, capture_output=True, text=True)
+    if check and run.returncode:
+        raise RuntimeError(f"docker compose {' '.join(args)} failed:\n{run.stderr[-3000:]}")
+    return run.stdout
+
+
+def call(path, body=None):
+    data = None if body is None else json.dumps(body).encode()
+    request = urllib.request.Request(API + path, data, {"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=90) as response:
+            return response.status, json.load(response)
+    except urllib.error.HTTPError as error:
+        with error:
+            return error.code, json.load(error)
+
+
+def wait_for(check, what, seconds=120):
+    deadline = time.time() + seconds
+    while True:
+        try:
+            result = check()
+            if result:
+                return result
+        except (OSError, ValueError, RuntimeError):
+            pass
+        if time.time() > deadline:
+            raise TimeoutError(f"timed out waiting for {what}")
+        time.sleep(2)
+
+
+def setUpModule():
+    unittest.addModuleCleanup(compose, "down", "-v", "--remove-orphans", check=False)
+    try:
+        compose("up", "-d")
+        wait_for(lambda: scrape("/whoami")[0] == 200, "the first scrape", 180)
+    except Exception:
+        print(compose("ps", "-a", check=False), compose("logs", "--tail", "80", check=False))
+        raise
+
+
+def scrape(page, **options):
+    return call("/v2/scrape", {"url": SITE + page, **options})
+
+
+class StackTest(unittest.TestCase):
+    def markdown(self, page, **options):
+        status, body = scrape(page, **options)
+        self.assertEqual(status, 200, body)
+        return body["data"]["markdown"]
+
+    def test_scrape_with_the_options_sdks_send(self):
+        self.assertIn("Page /a", self.markdown("/a", maxAge=14400000, storeInCache=True))
+
+    def test_page_actions(self):
+        status, body = scrape(
+            "/a",
+            actions=[
+                {"type": "click", "selector": "#b"},
+                {"type": "scroll", "direction": "down"},
+                {"type": "executeJavascript", "script": "return document.title"},
+            ],
+        )
+        self.assertEqual(status, 200, body)
+        self.assertIn("CLICKED", body["data"]["markdown"])
+        self.assertEqual(body["data"]["actions"]["javascriptReturns"][0]["value"], "Stack test")
+
+    def test_screenshot_action_is_refused_clearly(self):
+        _, body = scrape("/a", actions=[{"type": "screenshot"}])
+        self.assertEqual(body["code"], "SCRAPE_ACTION_ERROR")
+
+    def test_login_profile_survives_a_restart_and_stays_private(self):
+        profile = {"name": "stack"}
+        self.markdown("/account", profile=profile)
+        self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
+        compose("restart", "playwright-service")
+        wait_for(lambda: scrape("/whoami")[0] == 200, "the browser service")
+        self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
+        self.assertIn("none", self.markdown("/whoami"))
+
+    def test_search_as_the_mcp_server_sends_it(self):
+        status, body = call(
+            "/v2/search",
+            {
+                "query": "новини",
+                "limit": 3,
+                "tbs": "qdr:w",
+                "sources": [{"type": "web"}, {"type": "alexandria"}],
+                "domainTools": False,
+                "toolDetail": "compact",
+                "highlights": True,
+            },
+        )
+        self.assertEqual(status, 200, body)
+        asked = body["data"]["web"][0]["description"]
+        self.assertIn("time_range=week", asked)
+        self.assertIn("language=auto", asked)
+
+    def test_search_refuses_retention_modes_it_cannot_honour(self):
+        status, _ = call("/v2/search", {"query": "x", "enterprise": ["zdr"]})
+        self.assertEqual(status, 400)
+
+    def test_crawl_goes_through_the_queue(self):
+        status, body = call("/v2/crawl", {"url": SITE + "/", "limit": 3})
+        self.assertEqual(status, 200, body)
+
+        def finished():
+            crawl = call(f"/v2/crawl/{body['id']}")[1]
+            return crawl if crawl["status"] == "completed" else None
+
+        self.assertEqual(wait_for(finished, "the crawl")["completed"], 3)
+
+    def test_bundled_searxng_loads_our_engines(self):
+        script = (
+            "fetch('http://searxng:8080/config').then(r => r.json())"
+            ".then(c => console.log(JSON.stringify(c.engines.filter(e => e.enabled).map(e => e.name))))"
+        )
+        engines = wait_for(
+            lambda: json.loads(compose("exec", "-T", "api", "node", "-e", script)), "SearXNG"
+        )
+        for name in ("firecrawl", "mojeek", "yahoo", "duckduckgo"):
+            self.assertIn(name, engines)
+        self.assertNotIn("startpage", engines)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
