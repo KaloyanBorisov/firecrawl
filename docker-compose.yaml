@@ -54,6 +54,9 @@ x-common-env: &common-env
   # Some sites (e.g. Yahoo Finance) send >16KB of response headers; undici's
   # default limit makes the fetch engine fail with UND_ERR_HEADERS_OVERFLOW.
   NODE_OPTIONS: ${NODE_OPTIONS:---max-http-header-size=65536}
+  # Convert HTML to Markdown with the Go converter built into the API image.
+  # Set USE_GO_MARKDOWN_PARSER=false to fall back to Turndown.
+  USE_GO_MARKDOWN_PARSER: ${USE_GO_MARKDOWN_PARSER:-true}
   # Set NUQ_BACKEND=fdb to run the queue on FoundationDB instead of Postgres
   NUQ_BACKEND: ${NUQ_BACKEND}
   FDB_CLUSTER_FILE: ${NUQ_BACKEND:+/var/fdb/fdb.cluster}

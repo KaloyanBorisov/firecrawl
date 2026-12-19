@@ -140,6 +140,36 @@ class StackTest(unittest.TestCase):
 
         self.assertEqual(wait_for(finished, "the crawl")["completed"], 3)
 
+    def test_crawl_stores_a_page_with_a_nul_character(self):
+        status, body = call("/v2/crawl", {"url": SITE + "/nul", "limit": 1, "sitemap": "skip"})
+        self.assertEqual(status, 200, body)
+
+        def finished():
+            crawl = call(f"/v2/crawl/{body['id']}")[1]
+            return crawl if crawl["status"] == "completed" else None
+
+        crawl = wait_for(finished, "the crawl")
+        self.assertEqual(crawl["completed"], 1)
+        self.assertIn("beforeafter", crawl["data"][0]["markdown"])
+
+    def test_markdown_conversion(self):
+        markdown = self.markdown("/rich")
+        self.assertIn("```py\na_b = 1\n```", markdown)
+        self.assertIn("kept text", markdown)
+        self.assertNotIn("AAAA", markdown)
+
+    def test_browser_sends_a_desktop_chrome_user_agent(self):
+        markdown = self.markdown("/rich", waitFor=1)
+        self.assertRegex(markdown, r"X11; Linux x86.{1,2}64.*Chrome/\d+\.0\.0\.0 Safari")
+
+    def test_markdown_pages_are_not_escaped(self):
+        self.assertIn("**Price** is in snake_case_name", self.markdown("/doc.md"))
+
+    def test_a_temporary_server_error_gets_another_try(self):
+        status, body = scrape("/flaky")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["data"]["metadata"]["statusCode"], 200)
+
     def test_bundled_searxng_loads_our_engines(self):
         script = (
             "fetch('http://searxng:8080/config').then(r => r.json())"

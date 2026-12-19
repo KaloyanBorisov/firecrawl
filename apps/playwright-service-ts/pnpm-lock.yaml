@@ -31,9 +31,6 @@ importers:
       proxy-chain:
         specifier: ^2.7.1
         version: 2.7.1
-      user-agents:
-        specifier: ^1.1.675
-        version: 1.1.675
     devDependencies:
       '@types/express':
         specifier: ^5.0.6
@@ -41,9 +38,6 @@ importers:
       '@types/node':
         specifier: ^22.20.8
         version: 22.20.8
-      '@types/user-agents':
-        specifier: ^1.0.4
-        version: 1.0.4
       tsx:
         specifier: ^4.23.16
         version: 4.23.16
@@ -241,9 +235,6 @@ packages:
 
   '@types/serve-static@2.2.0':
     resolution: {integrity: sha512-8mam4H1NHLtu7nmtalF7eyBH14QyOASmcxHhSfEoRyr0nP/YdoesEtU+uSRvMe96TW/HPTtkoKqQLl53N7UXMQ==}
-
-  '@types/user-agents@1.0.4':
-    resolution: {integrity: sha512-AjeFc4oX5WPPflgKfRWWJfkEk7Wu82fnj1rROPsiqFt6yElpdGFg8Srtm/4PU4rA9UiDUZlruGPgcwTMQlwq4w==}
 
   accepts@2.0.0:
     resolution: {integrity: sha512-5cvg6CtKwfgdmVqY1WIiXKc3Q1bkRqGLi+2W/6ao+6Y7gu/RCwRuAhGEzh5B4KlszSuTLgZYuqFqo5bImjNKng==}
@@ -572,10 +563,6 @@ packages:
     resolution: {integrity: sha512-pjy2bYhSsufwWlKwPc+l3cN7+wuJlK6uz0YdJEOlQDbl6jo/YlPi4mb8agUkVC8BF7V8NuzeyPNqRksA3hztKQ==}
     engines: {node: '>= 0.8'}
 
-  user-agents@1.1.675:
-    resolution: {integrity: sha512-ZQnegGfKf083joYjEZuLgjJtpDHW5IhOXWCw/25yx82ZvctDcYp/PQsWNShH4Dq00SuDYaPm0qndVBn6axBpvA==}
-    engines: {node: '>=18'}
-
   vary@1.1.2:
     resolution: {integrity: sha512-BNGbWLfd0eUPabhkXUVm0j8uuvREyTh5ovRa/dyow/BqAbZJyC+5fU+IzQOzmAKzYqYRAISoRhdQr3eIZ/PXqg==}
     engines: {node: '>= 0.8'}
@@ -706,8 +693,6 @@ snapshots:
     dependencies:
       '@types/http-errors': 2.0.4
       '@types/node': 22.20.8
-
-  '@types/user-agents@1.0.4': {}
 
   accepts@2.0.0:
     dependencies:
@@ -1089,8 +1074,6 @@ snapshots:
   undici-types@6.21.0: {}
 
   unpipe@1.0.0: {}
-
-  user-agents@1.1.675: {}
 
   vary@1.1.2: {}
 

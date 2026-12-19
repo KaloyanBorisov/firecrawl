@@ -196,6 +196,7 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(env["SEARXNG_ENDPOINT"], "${SEARXNG_ENDPOINT-http://searxng:8080}")
         self.assertIn("mojeek", env["SEARXNG_ENGINES"])
         self.assertIn("max-http-header-size", env["NODE_OPTIONS"])
+        self.assertEqual(env["USE_GO_MARKDOWN_PARSER"], "${USE_GO_MARKDOWN_PARSER:-true}")
         self.assertIn("./searxng:/etc/searxng:ro", self.services["searxng"]["volumes"])
 
     def test_profiles_are_persistent_and_private_to_playwright(self):
