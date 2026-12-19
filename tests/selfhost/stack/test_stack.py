@@ -63,7 +63,7 @@ def setUpModule():
     unittest.addModuleCleanup(compose, "down", "-v", "--remove-orphans", check=False)
     try:
         compose("up", "-d")
-        wait_for(lambda: scrape("/whoami")[0] == 200, "the first scrape", 180)
+        wait_for(browser_ready, "the first scrape", 180)
     except Exception:
         print(compose("ps", "-a", check=False), compose("logs", "--tail", "80", check=False))
         raise
@@ -71,6 +71,11 @@ def setUpModule():
 
 def scrape(page, **options):
     return call("/v2/scrape", {"url": SITE + page, **options})
+
+
+def browser_ready():
+    # Page actions need the browser; a plain scrape could fall back to fetch.
+    return scrape("/whoami", actions=[{"type": "wait", "milliseconds": 1}])[0] == 200
 
 
 class StackTest(unittest.TestCase):
@@ -104,7 +109,7 @@ class StackTest(unittest.TestCase):
         self.markdown("/account", profile=profile)
         self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
         compose("restart", "playwright-service")
-        wait_for(lambda: scrape("/whoami")[0] == 200, "the browser service")
+        wait_for(browser_ready, "the browser service")
         self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
         self.assertIn("none", self.markdown("/whoami"))
 
