@@ -13,13 +13,19 @@ http
         JSON.stringify({
           results: [
             {
-              url: "https://result.example.com/",
+              url:
+                url.searchParams.get("q") === "hang"
+                  ? "http://site.example.com/hang"
+                  : "https://result.example.com/",
               title: "Result",
               content: url.search,
             },
           ],
         }),
       );
+    }
+    if (url.pathname === "/hang") {
+      return; // Accepts the request and never answers.
     }
     if (url.pathname === "/nul") {
       res.writeHead(200, { "Content-Type": "text/plain" });
