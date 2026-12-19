@@ -7,6 +7,8 @@ services:
     restart: "no"
     environment:
       SEARXNG_ENDPOINT: http://site.example.com
+      # Lets the fallback fetch engine reach the test website too.
+      ALLOW_LOCAL_WEBHOOKS: "true"
   playwright-service:
     image: firecrawl-playwright-service:test
     pull_policy: never

@@ -149,7 +149,8 @@ class StackTest(unittest.TestCase):
             return crawl if crawl["status"] == "completed" else None
 
         crawl = wait_for(finished, "the crawl")
-        self.assertEqual(crawl["completed"], 1)
+        errors = call(f"/v2/crawl/{body['id']}/errors")[1]
+        self.assertEqual(crawl["completed"], 1, errors)
         self.assertIn("beforeafter", crawl["data"][0]["markdown"])
 
     def test_markdown_conversion(self):
