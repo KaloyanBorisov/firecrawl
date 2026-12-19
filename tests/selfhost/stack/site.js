@@ -9,15 +9,23 @@ const sitemap = (...urls) =>
   `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls
     .map(url => `<url><loc>${url}</loc></url>`)
     .join("")}</urlset>`;
+const sitemapIndex = (...urls) =>
+  `<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls
+    .map(url => `<sitemap><loc>${url}</loc></sitemap>`)
+    .join("")}</sitemapindex>`;
 const files = {
-  // The second entry is not a full address.
+  // The first entry is not a full address.
   "/bad/sitemap.xml": [
+    "application/xml",
+    sitemapIndex("bad/broken.xml", `${SITE}/bad/pages.xml`),
+  ],
+  "/bad/pages.xml": [
     "application/xml",
     sitemap(`${SITE}/bad/one`, "bad/broken", `${SITE}/bad/two`),
   ],
   "/gz/sitemap.xml": [
     "application/xml",
-    `<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><sitemap><loc>${SITE}/gz/pages.xml.gz?v=1</loc></sitemap></sitemapindex>`,
+    sitemapIndex(`${SITE}/gz/pages.xml.gz?v=1`),
   ],
   "/gz/pages.xml.gz": ["application/gzip", gzipSync(sitemap(`${SITE}/gz/one`))],
   "/article": [
