@@ -38,6 +38,7 @@ import type { BillingMetadata } from "../../lib/billing-types";
 import { jsonObjectSchema, jsonValueSchema } from "../../lib/json-types";
 import type { JsonObject } from "../../lib/json-types";
 import { readAgentInterop, readBooleanField } from "./agent-interop";
+import { abortOnClientDisconnect } from "../../lib/response-abort";
 import type { InternalOptions } from "../../scraper/scrapeURL";
 import path from "node:path";
 import {
@@ -512,6 +513,7 @@ export async function parseController(
       let concurrencyLimited = false;
 
       let timeoutHandle: NodeJS.Timeout | null = null;
+      let cleanupClientAbort: (() => void) | undefined;
       let doc: Document | null = null;
 
       try {
@@ -522,7 +524,7 @@ export async function parseController(
             aborter.abort();
           }, timeout * 0.667);
         }
-        req.on("close", () => aborter.abort());
+        cleanupClientAbort = abortOnClientDisconnect(res, aborter);
 
         const baseConcurrency = await currentLimits().concurrency(ctx);
         const concurrency =
@@ -710,6 +712,7 @@ export async function parseController(
           });
         }
       } finally {
+        cleanupClientAbort?.();
         if (timeoutHandle) {
           clearTimeout(timeoutHandle);
         }

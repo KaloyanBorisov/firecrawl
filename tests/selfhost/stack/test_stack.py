@@ -63,7 +63,7 @@ def setUpModule():
     unittest.addModuleCleanup(compose, "down", "-v", "--remove-orphans", check=False)
     try:
         compose("up", "-d")
-        wait_for(lambda: scrape("/whoami")[0] == 200, "the first scrape", 180)
+        wait_for(browser_ready, "the first scrape", 180)
     except Exception:
         print(compose("ps", "-a", check=False), compose("logs", "--tail", "80", check=False))
         raise
@@ -71,6 +71,11 @@ def setUpModule():
 
 def scrape(page, **options):
     return call("/v2/scrape", {"url": SITE + page, **options})
+
+
+def browser_ready():
+    # Page actions need the browser; a plain scrape could fall back to fetch.
+    return scrape("/whoami", actions=[{"type": "wait", "milliseconds": 1}])[0] == 200
 
 
 class StackTest(unittest.TestCase):
@@ -104,7 +109,7 @@ class StackTest(unittest.TestCase):
         self.markdown("/account", profile=profile)
         self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
         compose("restart", "playwright-service")
-        wait_for(lambda: scrape("/whoami")[0] == 200, "the browser service")
+        wait_for(browser_ready, "the browser service")
         self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
         self.assertIn("none", self.markdown("/whoami"))
 
@@ -139,6 +144,91 @@ class StackTest(unittest.TestCase):
             return crawl if crawl["status"] == "completed" else None
 
         self.assertEqual(wait_for(finished, "the crawl")["completed"], 3)
+
+    def test_crawl_stores_a_page_with_a_nul_character(self):
+        status, body = call("/v2/crawl", {"url": SITE + "/nul", "limit": 1, "sitemap": "skip"})
+        self.assertEqual(status, 200, body)
+
+        def finished():
+            crawl = call(f"/v2/crawl/{body['id']}")[1]
+            return crawl if crawl["status"] == "completed" else None
+
+        crawl = wait_for(finished, "the crawl")
+        errors = call(f"/v2/crawl/{body['id']}/errors")[1]
+        self.assertEqual(crawl["completed"], 1, errors)
+        self.assertIn("beforeafter", crawl["data"][0]["markdown"])
+
+    def test_crawl_stores_an_action_result_with_a_nul_character(self):
+        # Only page text is cleaned while scraping; this reaches the database.
+        script = "return 'a' + String.fromCharCode(0) + 'b'"
+        status, body = call(
+            "/v2/crawl",
+            {
+                "url": SITE + "/a",
+                "limit": 1,
+                "scrapeOptions": {"actions": [{"type": "executeJavascript", "script": script}]},
+            },
+        )
+        self.assertEqual(status, 200, body)
+
+        def finished():
+            crawl = call(f"/v2/crawl/{body['id']}")[1]
+            return crawl if crawl["status"] == "completed" else None
+
+        crawl = wait_for(finished, "the crawl")
+        errors = call(f"/v2/crawl/{body['id']}/errors")[1]
+        self.assertEqual(crawl["completed"], 1, errors)
+        self.assertEqual(crawl["data"][0]["actions"]["javascriptReturns"][0]["value"], "ab")
+
+    def test_search_is_not_held_up_by_a_result_that_hangs(self):
+        started = time.time()
+        status, body = call(
+            "/v2/search",
+            {
+                "query": "hang",
+                "limit": 1,
+                "timeout": 10000,
+                "scrapeOptions": {"formats": ["markdown"]},
+            },
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["data"]["web"][0]["url"], SITE + "/hang")
+        self.assertLess(time.time() - started, 40)
+
+    # Named to run last: the API restarts during this test.
+    def test_z_crawls_work_again_after_a_rabbitmq_restart(self):
+        compose("restart", "rabbitmq")
+
+        def crawled():
+            status, body = call("/v2/crawl", {"url": SITE + "/a", "limit": 1})
+            if status != 200:
+                return False
+            for _ in range(15):
+                crawl = call(f"/v2/crawl/{body['id']}")[1]
+                if crawl.get("status") == "completed":
+                    return crawl["completed"] == 1
+                time.sleep(2)
+            return False
+
+        wait_for(crawled, "a crawl after the RabbitMQ restart", 240)
+
+    def test_markdown_conversion(self):
+        markdown = self.markdown("/rich")
+        self.assertIn("```py\na_b = 1\n```", markdown)
+        self.assertIn("kept text", markdown)
+        self.assertNotIn("AAAA", markdown)
+
+    def test_browser_sends_a_desktop_chrome_user_agent(self):
+        markdown = self.markdown("/rich", waitFor=1)
+        self.assertRegex(markdown, r"X11; Linux x86.{1,2}64.*Chrome/\d+\.0\.0\.0 Safari")
+
+    def test_markdown_pages_are_not_escaped(self):
+        self.assertIn("**Price** is in snake_case_name", self.markdown("/doc.md"))
+
+    def test_a_temporary_server_error_gets_another_try(self):
+        status, body = scrape("/flaky")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["data"]["metadata"]["statusCode"], 200)
 
     def test_bundled_searxng_loads_our_engines(self):
         script = (

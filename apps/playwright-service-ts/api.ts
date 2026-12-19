@@ -7,7 +7,6 @@ import {
   Page,
 } from 'playwright';
 import dotenv from 'dotenv';
-import UserAgent from 'user-agents';
 import { getError } from './helpers/get_error';
 import { Server } from 'proxy-chain';
 import { isInternalHost, ssrfPrepareRequest } from './helpers/ssrf';
@@ -28,6 +27,10 @@ import {
   withProfileLock,
 } from './helpers/profiles';
 import { createBrowserManager } from './browser-manager';
+import {
+  buildDesktopChromeUserAgent,
+  resolveContextUserAgent,
+} from './helpers/user_agent';
 
 dotenv.config();
 
@@ -245,7 +248,11 @@ const createContext = async (
   context: BrowserContext;
   securityState: ContextSecurityState;
 }> => {
-  const userAgent = userAgentOverride || new UserAgent().toString();
+  const browser = await initializeBrowser();
+  const userAgent = resolveContextUserAgent(
+    userAgentOverride,
+    buildDesktopChromeUserAgent(browser.version()),
+  );
   const viewport = { width: 1280, height: 800 };
   const securityState: ContextSecurityState = {
     blockedNavigationRequestUrl: null,
@@ -263,7 +270,6 @@ const createContext = async (
     server: `http://127.0.0.1:${ssrfProxyPort}`,
   };
 
-  const browser = await initializeBrowser();
   const newContext = await browser.newContext(contextOptions);
 
   // Intercept all requests: drop media/fonts (when BLOCK_MEDIA), enforce the
