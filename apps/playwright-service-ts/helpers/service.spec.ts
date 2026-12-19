@@ -3,7 +3,7 @@
 // real service and Chromium against a local site.
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, execFileSync, spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
@@ -29,6 +29,7 @@ let service: ChildProcess;
 let serviceUrl: string;
 let logs = '';
 let requested: string[] = [];
+let releaseHeld: (() => void) | undefined;
 const openSockets = new Set<http.ServerResponse>();
 
 const freePort = async () => {
@@ -103,6 +104,9 @@ before(async () => {
         return res.writeHead(200, { 'Content-Type': 'text/css' }).end('body{color:red}');
       case '/slow':
         return html('<p>parsed</p><iframe src="/never"></iframe>');
+      case '/held':
+        releaseHeld = () => html('<p>released</p>');
+        return;
       case '/never':
         openSockets.add(res); // never answered: the load event never fires
         return;
@@ -126,6 +130,7 @@ before(async () => {
       ALLOW_LOCAL_WEBHOOKS: 'true',
       BLOCK_MEDIA: 'true',
       PROFILES_DIR: dir,
+      MAX_CONCURRENT_PAGES: '1',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -278,4 +283,49 @@ test('redacts credentials in request logs', async () => {
   });
   assert.ok(logs.includes('[REDACTED]'));
   assert.ok(!logs.includes('hunter2') && !logs.includes('hunter3'));
+});
+
+test('skips a queued scrape whose caller has gone', async () => {
+  // MAX_CONCURRENT_PAGES is 1, so the held scrape keeps the next one queued.
+  releaseHeld = undefined;
+  const held = scrape({ url: `${siteUrl}/held` });
+  while (!releaseHeld) await new Promise((r) => setTimeout(r, 20));
+  requested = [];
+  await assert.rejects(
+    fetch(`${serviceUrl}/scrape`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: `${siteUrl}/whoami` }),
+      signal: AbortSignal.timeout(300),
+    }),
+  );
+  (releaseHeld as () => void)();
+  assert.ok((await held).body.content.includes('released'));
+  // The slot is free again and the abandoned page was never loaded.
+  assert.equal((await scrape({ url: `${siteUrl}/refresh` })).status, 200);
+  assert.ok(!requested.includes('/whoami'));
+});
+
+test('recovers after Chromium crashes', async () => {
+  const children = execFileSync('ps', ['-o', 'pid=', '--ppid', String(service.pid)], {
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .map(Number)
+    .filter(Boolean);
+  const chromium = children.filter((pid) => {
+    try {
+      const args = execFileSync('ps', ['-o', 'args=', '-p', String(pid)], { encoding: 'utf8' });
+      return /chrom/i.test(args);
+    } catch {
+      return false; // the first ps itself, already gone
+    }
+  });
+  assert.ok(chromium.length > 0, 'Chromium runs as a child of the service');
+  chromium.forEach((pid) => process.kill(pid, 'SIGKILL'));
+  await new Promise((r) => setTimeout(r, 500));
+
+  const { status, body } = await scrape({ url: `${siteUrl}/whoami` });
+  assert.equal(status, 200);
+  assert.ok(body.content.includes('cookie=[]'));
 });
