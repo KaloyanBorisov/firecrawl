@@ -129,7 +129,11 @@ export async function getLinksFromSitemap(
   try {
     let content = "";
 
-    const isGzip = sitemapUrl.toLowerCase().endsWith(".gz");
+    if (!URL.canParse(sitemapUrl)) {
+      logger.warn("Invalid sitemap URL", { sitemapUrl });
+      return 0;
+    }
+    const isGzip = new URL(sitemapUrl).pathname.toLowerCase().endsWith(".gz");
     if (isGzip) {
       try {
         const { buffer } = await fetchFileToBuffer(

@@ -663,8 +663,10 @@ const HEADER_NON_MAIN_SELECTORS: [&str; 3] = ["header", ".header", "#header"];
 static HEADER_CONTENT_ANCESTORS: LazyLock<Option<Selectors>> =
   LazyLock::new(|| Selectors::compile("main, article").ok());
 
-const FORCE_INCLUDE_MAIN_TAGS: [&str; 14] = [
+const FORCE_INCLUDE_MAIN_TAGS: [&str; 16] = [
   "#main",
+  "#article-body",
+  "[itemprop~=\"articleBody\"]",
   "[data-cprole=\"mainContentContainer\"]",
   ".swoogo-cols",
   ".swoogo-text",

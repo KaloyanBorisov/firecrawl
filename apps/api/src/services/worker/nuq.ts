@@ -1640,6 +1640,9 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
   public async prefetchJobs(_logger: Logger = logger): Promise<number> {
     const start = Date.now();
     try {
+      // Connect before claiming jobs: ones claimed while RabbitMQ is down would
+      // sit locked until the lock reaper frees them.
+      await this.startSender();
       const jobs = (
         await nuqPool.query<JobRow<JobData, JobReturnValue>>(
           `
