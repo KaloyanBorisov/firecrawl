@@ -104,6 +104,39 @@ before(async () => {
         return res.writeHead(200, { 'Content-Type': 'text/css' }).end('body{color:red}');
       case '/slow':
         return html('<p>parsed</p><iframe src="/never"></iframe>');
+      case '/reloads': {
+        // Like kalshi.com: the page replaces itself shortly after opening. The
+        // busy loop keeps the old document from answering, so the service is
+        // still reading it when the new one takes over.
+        if (url.searchParams.has('always') || !req.headers.cookie?.includes('seen=1')) {
+          return html(
+            `<p>before reload</p><script>setTimeout(() => {
+              location.reload();
+              const end = Date.now() + 1500;
+              while (Date.now() < end);
+            }, 200)</script>`,
+            { 'Set-Cookie': 'seen=1; Path=/reloads' },
+          );
+        }
+        return html(
+          `<p>after reload</p><script>setTimeout(() => document.body.append('rendered later'), 300)</script>`,
+        );
+      }
+      case '/reloads-slowly':
+        if (!req.headers.cookie?.includes('seen=1')) {
+          return html('<p>before</p><script>setTimeout(() => location.reload(), 200)</script>', {
+            'Set-Cookie': 'seen=1; Path=/reloads-slowly',
+          });
+        }
+        // The new document has started, but its body is still on the way.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.write(`<title>started</title><!--${' '.repeat(2000)}-->`);
+        setTimeout(() => res.end('<p>whole page</p>'), 1500);
+        return;
+      case '/never-closed':
+        return html(`<script>setTimeout(() => {
+          document.open(); document.write('<p>written by a script</p>');
+        }, 100)</script>`);
       case '/held':
         releaseHeld = () => html('<p>released</p>');
         return;
@@ -274,6 +307,47 @@ test('returns at domcontentloaded by default, without waiting for load', async (
   const { status, body } = await scrape({ url: `${siteUrl}/slow`, timeout: 4000 });
   assert.equal(status, 200);
   assert.ok(body.content.includes('parsed'));
+});
+
+test('waits out a page that reloads itself while it is being read', async () => {
+  const { status, body } = await scrape({ url: `${siteUrl}/reloads`, wait_after_load: 500 });
+  assert.equal(status, 200, logs.slice(-1500));
+  assert.equal(body.pageStatusCode, 200);
+  assert.ok(body.content.includes('<p>after reload</p>'));
+  // The requested wait applies to the new document too.
+  assert.ok(body.content.includes('rendered later</body>'));
+});
+
+test('does not return the half-loaded document of a reload', async () => {
+  const { status, body } = await scrape({ url: `${siteUrl}/reloads-slowly`, wait_after_load: 800 });
+  assert.equal(status, 200);
+  assert.ok(body.content.includes('whole page'), body.content.slice(0, 200));
+});
+
+test('the scrape action waits out a reload too', async () => {
+  const { body } = await scrape({
+    url: `${siteUrl}/reloads`,
+    actions: [{ type: 'wait', milliseconds: 500 }, { type: 'scrape' }],
+  });
+  assert.equal(body.actionError, undefined);
+  assert.ok(body.actions.scrapes[0].html.includes('after reload'));
+});
+
+test('returns a page whose script never closes the document', async () => {
+  const { status, body } = await scrape({ url: `${siteUrl}/never-closed`, wait_after_load: 300 });
+  assert.equal(status, 200);
+  assert.ok(body.content.includes('written by a script'));
+});
+
+test('gives up on a page that never stops reloading', async () => {
+  const started = Date.now();
+  const { status } = await scrape({
+    url: `${siteUrl}/reloads?always=1`,
+    wait_after_load: 500,
+    timeout: 3000,
+  });
+  assert.equal(status, 500);
+  assert.ok(Date.now() - started < 10_000);
 });
 
 test('redacts credentials in request logs', async () => {

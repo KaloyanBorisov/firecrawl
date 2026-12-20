@@ -26,6 +26,7 @@ import {
   shouldSaveProfile,
   withProfileLock,
 } from './helpers/profiles';
+import { readContent } from './helpers/content';
 import { createBrowserManager } from './browser-manager';
 import {
   buildDesktopChromeUserAgent,
@@ -385,23 +386,30 @@ const scrapePage = async (
     throw error;
   }
 
-  if (waitAfterLoad > 0) {
-    await page.waitForTimeout(waitAfterLoad);
-  }
-
-  if (checkSelector) {
-    try {
-      await page.waitForSelector(checkSelector, { timeout });
-    } catch (error) {
-      throw new Error('Required selector not found');
+  const waitForPage = async () => {
+    if (waitAfterLoad > 0) {
+      await page.waitForTimeout(waitAfterLoad);
     }
-  }
+
+    if (checkSelector) {
+      try {
+        await page.waitForSelector(checkSelector, { timeout });
+      } catch (error) {
+        throw new Error('Required selector not found');
+      }
+    }
+  };
+  await waitForPage();
 
   const actionResults =
     actions.length > 0 ? await runActions(page, actions, timeout) : undefined;
 
   let headers = null,
-    content = await page.content(),
+    // After actions the page may be a different one, where the selector need
+    // not exist and only a load is worth waiting for.
+    content = await readContent(page, timeout, async () => {
+      if (actions.length === 0) await waitForPage();
+    }),
     landedUrl = page.url();
   let ct: string | undefined = undefined;
   let etag: string | undefined = undefined;
