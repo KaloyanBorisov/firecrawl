@@ -1,4 +1,5 @@
 import { Page } from 'playwright';
+import { readContent } from './content';
 
 /**
  * Page actions for the self-hosted Playwright service.
@@ -143,9 +144,11 @@ export async function runActions(
           await settle(page, timeout);
           break;
 
-        case 'scrape':
-          results.scrapes.push({ url: page.url(), html: await page.content() });
+        case 'scrape': {
+          const html = await readContent(page, timeout);
+          results.scrapes.push({ url: page.url(), html });
           break;
+        }
 
         case 'executeJavascript': {
           const value = await page.evaluate((src: string) => {
