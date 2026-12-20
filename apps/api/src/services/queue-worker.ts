@@ -12,6 +12,7 @@ import { service } from "../service";
 import { initializeEngineForcing } from "../scraper/WebScraper/utils/engine-forcing";
 import type { NuQJob } from "./worker/nuq";
 import { crawlFinishedQueue, scrapeQueue } from "./worker/nuq";
+import { recordJobOutcome, retryUntilAvailable } from "../lib/dependency-retry";
 import { finishCrawlSuper } from "./worker/crawl-logic";
 import { getCrawl } from "../lib/crawl-redis";
 import { recordCrawlStateMissing } from "../lib/crawl-state-metrics";
@@ -62,7 +63,18 @@ const crawlFinishWorker = async () => {
   let noJobTimeout = 1500;
 
   while (!isShuttingDown) {
-    const job = await crawlFinishedQueue.getJobToProcess();
+    const dequeued = await retryUntilAvailable(
+      () => crawlFinishedQueue.getJobToProcess(),
+      {
+        logger: __logger,
+        message: "Could not reach the NuQ queue, retrying",
+        shouldStop: () => isShuttingDown,
+      },
+    );
+    if (dequeued === null) {
+      break;
+    }
+    const job = dequeued.value;
 
     if (job === null) {
       __logger.info("No jobs to process", { module: "nuq/metrics" });
@@ -87,10 +99,15 @@ const crawlFinishWorker = async () => {
 
     let jobLock = job.lock;
     if (!jobLock) {
-      const reclaimedLock = await crawlFinishedQueue.reclaimLock(
-        job.id,
-        logger,
+      const reclaimed = await retryUntilAvailable(
+        () => crawlFinishedQueue.reclaimLock(job.id, logger),
+        {
+          logger,
+          message: "Could not reclaim the job lock, retrying",
+          shouldStop: () => isShuttingDown,
+        },
       );
+      const reclaimedLock = reclaimed?.value;
       if (reclaimedLock) {
         logger.warn("Acquired job without lock; reclaimed lock from database", {
           jobId: job.id,
@@ -145,16 +162,16 @@ const crawlFinishWorker = async () => {
 
     await withZeroDataRetention(zeroDataRetention, async () => {
       if (processResult.ok) {
-        if (
-          !(await crawlFinishedQueue.jobFinish(
-            job.id,
-            jobLock,
-            processResult.data,
-            logger,
-          ))
-        ) {
-          logger.warn("Could not update job status");
-        }
+        await recordJobOutcome(
+          () =>
+            crawlFinishedQueue.jobFinish(
+              job.id,
+              jobLock,
+              processResult.data,
+              logger,
+            ),
+          logger,
+        );
       } else {
         recordError(processResult.error, {
           source: "worker",
@@ -163,20 +180,20 @@ const crawlFinishWorker = async () => {
           crawlId: job.groupId ?? undefined,
           zdr: zeroDataRetention,
         });
-        if (
-          !(await crawlFinishedQueue.jobFail(
-            job.id,
-            jobLock,
-            processResult.error instanceof Error
-              ? processResult.error.message
-              : typeof processResult.error === "string"
-                ? processResult.error
-                : JSON.stringify(processResult.error),
-            logger,
-          ))
-        ) {
-          logger.warn("Could not update job status");
-        }
+        await recordJobOutcome(
+          () =>
+            crawlFinishedQueue.jobFail(
+              job.id,
+              jobLock,
+              processResult.error instanceof Error
+                ? processResult.error.message
+                : typeof processResult.error === "string"
+                  ? processResult.error
+                  : JSON.stringify(processResult.error),
+              logger,
+            ),
+          logger,
+        );
       }
     });
   }

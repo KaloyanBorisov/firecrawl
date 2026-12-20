@@ -205,7 +205,7 @@ async function closeAmqpResource<T>(
   }
 }
 
-async function closeListenerResource<T>(
+async function closeRabbitResource<T>(
   close: () => Promise<T>,
   resource: string,
 ) {
@@ -301,7 +301,7 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
       this.listener = null;
       logger.info("NuQ listener channel closed", { module: "nuq/rabbitmq" });
 
-      this.rabbitListenerClosing = closeListenerResource(
+      this.rabbitListenerClosing = closeRabbitResource(
         () => connection.close(),
         "listener connection",
       ).finally(() => {
@@ -399,13 +399,13 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
     } catch (error: unknown) {
       closed = true;
       if (channel) {
-        await closeListenerResource(
+        await closeRabbitResource(
           channel.close.bind(channel),
           "listener channel",
         );
       }
       if (connection) {
-        await closeListenerResource(
+        await closeRabbitResource(
           connection.close.bind(connection),
           "listener connection",
         );
@@ -587,10 +587,48 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
     }
     this.senderStarting = true;
 
+    let connection: amqp.ChannelModel | undefined;
     try {
       if (config.NUQ_RABBITMQ_URL) {
-        const connection = await amqp.connect(config.NUQ_RABBITMQ_URL);
-        const channel = await connection.createChannel();
+        // Handlers go on before any further call: an "error" event that nobody
+        // listens to, such as RabbitMQ stopping right now, ends the process.
+        const opened = await amqp.connect(config.NUQ_RABBITMQ_URL);
+        connection = opened;
+        opened.on("error", (err: unknown) => {
+          logger.error("NuQ sender connection error", {
+            module: "nuq/rabbitmq",
+            err,
+          });
+        });
+        opened.on("close", () => {
+          logger.info("NuQ sender connection closed", {
+            module: "nuq/rabbitmq",
+          });
+          if (this.sender?.connection === opened) {
+            this.sender = null;
+          }
+        });
+
+        const channel = await opened.createChannel();
+        channel.on("error", (err: unknown) => {
+          logger.error("NuQ sender channel error", {
+            module: "nuq/rabbitmq",
+            err,
+          });
+        });
+        channel.on("close", () => {
+          logger.info("NuQ sender channel closed", { module: "nuq/rabbitmq" });
+          if (this.sender?.connection === opened) {
+            this.sender = null;
+            if (!this.shuttingDown) {
+              void closeRabbitResource(
+                () => opened.close(),
+                "sender connection",
+              );
+            }
+          }
+        });
+
         await channel.assertQueue(this.queueName + ".prefetch", {
           durable: true,
           arguments: {
@@ -601,39 +639,16 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
 
         this.sender = {
           type: "rabbitmq",
-          connection,
+          connection: opened,
           channel,
         };
-
-        channel.on("close", () => {
-          logger.info("NuQ sender channel closed", { module: "nuq/rabbitmq" });
-          if (!this.shuttingDown) {
-            connection.close().catch(() => {});
-          }
-          this.sender = null;
-        });
-
-        channel.on("error", (err: unknown) => {
-          logger.error("NuQ sender channel error", {
-            module: "nuq/rabbitmq",
-            err,
-          });
-        });
-
-        connection.on("close", () => {
-          logger.info("NuQ sender connection closed", {
-            module: "nuq/rabbitmq",
-          });
-          this.sender = null;
-        });
-
-        connection.on("error", (err: unknown) => {
-          logger.error("NuQ sender connection error", {
-            module: "nuq/rabbitmq",
-            err,
-          });
-        });
       }
+    } catch (error: unknown) {
+      const failed = connection;
+      if (failed) {
+        await closeRabbitResource(() => failed.close(), "sender connection");
+      }
+      throw error;
     } finally {
       this.senderStarting = false;
     }
@@ -1640,6 +1655,9 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
   public async prefetchJobs(_logger: Logger = logger): Promise<number> {
     const start = Date.now();
     try {
+      // Connect before claiming jobs: ones claimed while RabbitMQ is down would
+      // sit locked until the lock reaper frees them.
+      await this.startSender();
       const jobs = (
         await nuqPool.query<JobRow<JobData, JobReturnValue>>(
           `
@@ -1991,15 +2009,12 @@ class NuQ<JobData = JsonValue, JobReturnValue = JsonValue> {
     connection,
     consumerTag,
   }: RabbitListener) {
-    await closeListenerResource(
+    await closeRabbitResource(
       () => channel.cancel(consumerTag),
       "listener channel consumer",
     );
-    await closeListenerResource(() => channel.close(), "listener channel");
-    await closeListenerResource(
-      () => connection.close(),
-      "listener connection",
-    );
+    await closeRabbitResource(() => channel.close(), "listener channel");
+    await closeRabbitResource(() => connection.close(), "listener connection");
   }
 
   private async waitForRabbitListenerShutdown() {

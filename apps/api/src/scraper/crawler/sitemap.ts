@@ -65,7 +65,7 @@ async function _getSitemapXMLGZ(
 }
 
 async function getSitemapXML(options: SitemapScrapeOptions): Promise<string> {
-  if (options.url.toLowerCase().endsWith(".gz")) {
+  if (new URL(options.url).pathname.toLowerCase().endsWith(".gz")) {
     return await _getSitemapXMLGZ(options);
   }
 
@@ -188,10 +188,17 @@ export async function scrapeSitemap(
   };
 
   for (const instruction of instructions.instructions) {
+    const urls = instruction.urls.flatMap(url => {
+      if (URL.canParse(url)) {
+        return [new URL(url)];
+      }
+      logger.warn("Skipping malformed sitemap URL", { url });
+      return [];
+    });
     if (instruction.action === "recurse") {
-      sitemapData.sitemaps.push(...instruction.urls.map(url => new URL(url)));
+      sitemapData.sitemaps.push(...urls);
     } else if (instruction.action === "process") {
-      sitemapData.urls.push(...instruction.urls.map(url => new URL(url)));
+      sitemapData.urls.push(...urls);
     }
   }
 

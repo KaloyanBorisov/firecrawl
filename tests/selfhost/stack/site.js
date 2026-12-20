@@ -1,7 +1,47 @@
 // Fake website and SearXNG for test_stack.py.
 const http = require("node:http");
+const { gzipSync } = require("node:zlib");
 
 let flakyRequests = 0;
+
+const SITE = "http://site.example.com";
+const sitemap = (...urls) =>
+  `<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls
+    .map(url => `<url><loc>${url}</loc></url>`)
+    .join("")}</urlset>`;
+const sitemapIndex = (...urls) =>
+  `<?xml version="1.0"?><sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls
+    .map(url => `<sitemap><loc>${url}</loc></sitemap>`)
+    .join("")}</sitemapindex>`;
+const files = {
+  // The first entry is not a full address.
+  "/bad/sitemap.xml": [
+    "application/xml",
+    sitemapIndex("bad/broken.xml", `${SITE}/bad/pages.xml`),
+  ],
+  "/bad/pages.xml": [
+    "application/xml",
+    sitemap(`${SITE}/bad/one`, "bad/broken", `${SITE}/bad/two`),
+  ],
+  "/gz/sitemap.xml": [
+    "application/xml",
+    sitemapIndex(`${SITE}/gz/pages.xml.gz?v=1`),
+  ],
+  "/gz/pages.xml.gz": ["application/gzip", gzipSync(sitemap(`${SITE}/gz/one`))],
+  "/article": [
+    "text/html",
+    `<title>Article</title><body><p>Intro outside</p><div class="widget">
+      <div itemprop="articleBody"><p>The whole article</p></div></div>
+      <div class="widget">Unrelated widget</div></body>`,
+  ],
+  "/jump": [
+    "text/html",
+    "<title>Jump</title><script>setTimeout(() => { location.href = '/gone'; }, 200)</script>",
+  ],
+};
+for (const page of ["/bad/", "/bad/one", "/bad/two", "/gz/", "/gz/one"]) {
+  files[page] = ["text/html", `<title>${page}</title><h1>Page ${page}</h1>`];
+}
 
 http
   .createServer((req, res) => {
@@ -23,6 +63,22 @@ http
           ],
         }),
       );
+    }
+    const file = files[url.pathname];
+    if (file) {
+      res.writeHead(200, { "Content-Type": file[0] });
+      return res.end(file[1]);
+    }
+    if (url.pathname === "/gone") {
+      res.writeHead(404, { "Content-Type": "text/html" });
+      return res.end("<title>Gone</title><h1>This page is gone</h1>");
+    }
+    if (url.pathname === "/slow") {
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end("<title>Slow</title><h1>Slow page</h1>");
+      }, 12_000);
+      return;
     }
     if (url.pathname === "/hang") {
       return; // Accepts the request and never answers.

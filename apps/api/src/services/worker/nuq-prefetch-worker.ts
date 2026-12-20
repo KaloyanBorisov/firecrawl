@@ -2,6 +2,7 @@ import "dotenv/config";
 import { config } from "../../config";
 import { shutdownLogs, shutdownTracing } from "../../otel";
 import { recordError } from "../../lib/otel-errors";
+import { retryUntilAvailable } from "../../lib/dependency-retry";
 import {
   scrapeQueue,
   nuqGetLocalMetrics,
@@ -13,6 +14,13 @@ import Express from "express";
 import { logger } from "../../lib/logger";
 import { startRole } from "../../main";
 import { runProcessStop } from "../../service/service";
+
+const prefetch = (pass: () => Promise<number>) =>
+  retryUntilAvailable(pass, {
+    logger,
+    message: "Prefetch failed, retrying",
+    shouldStop: () => false,
+  });
 
 export async function start() {
   const app = Express();
@@ -65,7 +73,7 @@ export async function start() {
     await Promise.all([
       (async () => {
         while (true) {
-          await crawlFinishedQueue.prefetchJobs();
+          await prefetch(() => crawlFinishedQueue.prefetchJobs());
           await new Promise<void>(resolve => {
             setTimeout(resolve, 250);
           });
@@ -73,10 +81,11 @@ export async function start() {
       })(),
       (async () => {
         while (true) {
+          await prefetch(() => scrapeQueue.prefetchJobs());
+          // After the pass, so an outage does not look healthy to the monitor.
           if (config.NUQ_PREFETCH_WORKER_HEARTBEAT_URL) {
             fetch(config.NUQ_PREFETCH_WORKER_HEARTBEAT_URL).catch(() => {});
           }
-          await scrapeQueue.prefetchJobs();
           await new Promise<void>(resolve => {
             setTimeout(resolve, 250);
           });

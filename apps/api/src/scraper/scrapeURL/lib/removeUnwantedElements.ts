@@ -658,6 +658,8 @@ function extractVisibleText(root: AnyNode, skipSrOnly: boolean): string {
 
 const forceIncludeMainTags = [
   "#main",
+  "#article-body",
+  '[itemprop~="articleBody"]',
   ...mainContentRoots,
   ".swoogo-cols",
   ".swoogo-text",

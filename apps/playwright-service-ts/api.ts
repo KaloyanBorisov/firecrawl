@@ -5,6 +5,7 @@ import {
   Route,
   Request as PlaywrightRequest,
   Page,
+  Response as PlaywrightResponse,
 } from 'playwright';
 import dotenv from 'dotenv';
 import { getError } from './helpers/get_error';
@@ -79,6 +80,13 @@ const HEALTH_STALL_THRESHOLD_MS = Math.max(
   Number.parseInt(process.env.HEALTH_STALL_THRESHOLD_MS ?? '180000', 10) ||
     180000,
 );
+
+// "basic" launches Chromium without the flag that sets navigator.webdriver, the
+// first thing sites check to spot an automated browser. Off by default.
+const STEALTH_MODE = (process.env.STEALTH_MODE || 'off').trim().toLowerCase();
+if (STEALTH_MODE !== 'off' && STEALTH_MODE !== 'basic') {
+  throw new Error(`STEALTH_MODE must be "off" or "basic", not "${STEALTH_MODE}"`);
+}
 
 const PROXY_SERVER = process.env.PROXY_SERVER || null;
 const PROXY_USERNAME = process.env.PROXY_USERNAME || null;
@@ -236,6 +244,9 @@ const browserManager = createBrowserManager(() =>
       '--no-first-run',
       '--no-zygote',
       '--disable-gpu',
+      ...(STEALTH_MODE === 'basic'
+        ? ['--disable-blink-features=AutomationControlled']
+        : []),
     ],
   }),
 );
@@ -373,9 +384,19 @@ const scrapePage = async (
   console.log(
     `Navigating to ${url} with waitUntil: ${waitUntil} and timeout: ${timeout}ms`,
   );
-  let response;
+  // The page can navigate again during the extra wait or the actions, so keep
+  // the latest main-frame document instead of the one page.goto returns.
+  let mainDocument: PlaywrightResponse | null = null;
+  page.on('response', (candidate) => {
+    if (
+      candidate.request().isNavigationRequest() &&
+      candidate.frame() === page.mainFrame()
+    ) {
+      mainDocument = candidate;
+    }
+  });
   try {
-    response = await page.goto(url, { waitUntil, timeout });
+    await page.goto(url, { waitUntil, timeout });
   } catch (error) {
     if (securityState.blockedNavigationRequestUrl) {
       throw new InsecureConnectionError(
@@ -404,6 +425,7 @@ const scrapePage = async (
   const actionResults =
     actions.length > 0 ? await runActions(page, actions, timeout) : undefined;
 
+  const response = mainDocument as PlaywrightResponse | null;
   let headers = null,
     // After actions the page may be a different one, where the selector need
     // not exist and only a load is worth waiting for.
@@ -441,7 +463,7 @@ const scrapePage = async (
     content,
     // Where the returned content came from: page.url() for rendered HTML
     // (covers HTTP 3xx and client-side redirects), response.url() for raw
-    // JSON/text bodies, which come from the page.goto response.
+    // JSON/text bodies, which come from the main-document response.
     url: landedUrl,
     status: response ? response.status() : null,
     headers,

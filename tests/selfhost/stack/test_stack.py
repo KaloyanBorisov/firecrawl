@@ -27,8 +27,10 @@ COMPOSE = [
 ENV = {**os.environ, "PORT": PORT, "ALLOW_LOCAL_WEBHOOKS": "true"}
 
 
-def compose(*args, check=True):
-    run = subprocess.run([*COMPOSE, *args], cwd=ROOT, env=ENV, capture_output=True, text=True)
+def compose(*args, check=True, **env):
+    run = subprocess.run(
+        [*COMPOSE, *args], cwd=ROOT, env={**ENV, **env}, capture_output=True, text=True
+    )
     if check and run.returncode:
         raise RuntimeError(f"docker compose {' '.join(args)} failed:\n{run.stderr[-3000:]}")
     return run.stdout
@@ -78,7 +80,27 @@ def browser_ready():
     return scrape("/whoami", actions=[{"type": "wait", "milliseconds": 1}])[0] == 200
 
 
+def inspect(service, template):
+    container = compose("ps", "-aq", service).strip()
+    return subprocess.run(
+        ["docker", "inspect", "-f", template, container], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
 class StackTest(unittest.TestCase):
+    def start_crawl(self, page, **options):
+        status, body = call("/v2/crawl", {"url": SITE + page, "limit": 10, **options})
+        self.assertEqual(status, 200, body)
+        return body["id"]
+
+    def finish_crawl(self, crawl_id, seconds=120):
+        def finished():
+            crawl = call(f"/v2/crawl/{crawl_id}")[1]
+            return crawl if crawl.get("status") == "completed" else None
+
+        crawl = wait_for(finished, "the crawl", seconds)
+        return sorted(page["metadata"]["sourceURL"].removeprefix(SITE) for page in crawl["data"])
+
     def markdown(self, page, **options):
         status, body = scrape(page, **options)
         self.assertEqual(status, 200, body)
@@ -195,7 +217,77 @@ class StackTest(unittest.TestCase):
         self.assertEqual(body["data"]["web"][0]["url"], SITE + "/hang")
         self.assertLess(time.time() - started, 40)
 
-    # Named to run last: the API restarts during this test.
+    def test_broken_sitemap_entry_does_not_lose_the_others(self):
+        pages = self.finish_crawl(self.start_crawl("/bad/"))
+        self.assertEqual(pages, ["/bad/", "/bad/one", "/bad/two"])
+
+    def test_compressed_sitemap_with_a_query_string(self):
+        self.assertEqual(self.finish_crawl(self.start_crawl("/gz/")), ["/gz/", "/gz/one"])
+
+    def test_article_inside_a_stripped_block_is_kept(self):
+        markdown = self.markdown("/article")
+        self.assertIn("The whole article", markdown)
+        self.assertNotIn("Unrelated widget", markdown)
+
+    def test_status_is_the_one_of_the_final_page(self):
+        status, body = scrape("/jump", waitFor=2000)
+        self.assertEqual(status, 200, body)
+        self.assertIn("This page is gone", body["data"]["markdown"])
+        self.assertEqual(body["data"]["metadata"]["statusCode"], 404)
+
+    def webdriver_flag(self):
+        script = "return String(navigator.webdriver)"
+        status, body = scrape("/a", actions=[{"type": "executeJavascript", "script": script}])
+        self.assertEqual(status, 200, body)
+        return body["data"]["actions"]["javascriptReturns"][0]["value"]
+
+    def test_stealth_mode_is_opt_in(self):
+        self.assertEqual(self.webdriver_flag(), "true")
+
+        def restart_browser(mode):
+            compose("up", "-d", "--no-deps", "playwright-service", STEALTH_MODE=mode)
+            wait_for(browser_ready, "the browser service")
+
+        self.addCleanup(restart_browser, "off")
+        restart_browser("basic")
+        self.assertEqual(self.webdriver_flag(), "false")
+
+    def check_outage(self, stop, start):
+        """An outage during a crawl: the crawl finishes and the API never restarts."""
+        started = inspect("api", "{{.State.StartedAt}}")
+        # Whatever happens, hand a working stack to the next test.
+        self.addCleanup(wait_for, browser_ready, "the API", 180)
+        crawl_id = self.start_crawl("/slow", limit=1)
+        time.sleep(4)
+        stop()
+        time.sleep(15)
+        start()
+        pages = self.finish_crawl(crawl_id, 240)
+        if inspect("api", "{{.State.StartedAt}}") != started:
+            self.fail("the API restarted:\n" + compose("logs", "--tail", "400", "api"))
+        self.assertEqual(pages, ["/slow"])
+        self.assertEqual(self.finish_crawl(self.start_crawl("/a", limit=1), 180), ["/a"])
+
+    # The outage tests are named to run last.
+    def test_z_rabbitmq_outage_during_a_crawl(self):
+        check = json.loads(inspect("rabbitmq", "{{json .Config.Healthcheck.Test}}"))[1:]
+
+        def stop():
+            compose("exec", "-T", "rabbitmq", "rabbitmqctl", "stop_app")
+            with self.assertRaises(RuntimeError, msg="the health check missed the outage"):
+                compose("exec", "-T", "rabbitmq", *check)
+
+        def start():
+            compose("exec", "-T", "rabbitmq", "rabbitmqctl", "start_app")
+            compose("exec", "-T", "rabbitmq", *check)
+
+        self.check_outage(stop, start)
+
+    def test_z_postgres_outage_during_a_crawl(self):
+        self.check_outage(
+            lambda: compose("stop", "nuq-postgres"), lambda: compose("start", "nuq-postgres")
+        )
+
     def test_z_crawls_work_again_after_a_rabbitmq_restart(self):
         compose("restart", "rabbitmq")
 
