@@ -34,6 +34,18 @@ before(async () => {
           setTimeout(() => location.href = ${JSON.stringify(url.searchParams.get('to'))}, 50);
         });</script>START`);
         break;
+      case '/busy-navigate':
+        // Navigates, then keeps the old document busy so the service is still
+        // reading it when the new one arrives.
+        html(`<script>setTimeout(() => {
+          location.href = '/slow-missing';
+          const end = Date.now() + 1500;
+          while (Date.now() < end);
+        }, 200);</script>START`);
+        break;
+      case '/slow-missing':
+        setTimeout(() => html('SLOW_DESTINATION', 404), 800);
+        break;
       case '/missing':
         html('DESTINATION_MARKER', 404);
         break;
@@ -134,6 +146,13 @@ test('reports the final document status after JavaScript navigation during the w
   const result = await scrape('/navigate?to=/missing', 500);
   assert.equal(result.url, origin + '/missing');
   assert.match(result.content, /DESTINATION_MARKER/);
+  assert.equal(result.pageStatusCode, 404);
+});
+
+test('reports the status of a document that arrives while the page is being read', async () => {
+  const result = await scrape('/busy-navigate', 500);
+  assert.match(result.content, /SLOW_DESTINATION/);
+  assert.equal(result.url, origin + '/slow-missing');
   assert.equal(result.pageStatusCode, 404);
 });
 

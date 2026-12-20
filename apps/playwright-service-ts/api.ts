@@ -425,13 +425,14 @@ const scrapePage = async (
   const actionResults =
     actions.length > 0 ? await runActions(page, actions, timeout) : undefined;
 
+  // After actions the page may be a different one, where the selector need
+  // not exist and only a load is worth waiting for.
+  let content = await readContent(page, timeout, async () => {
+    if (actions.length === 0) await waitForPage();
+  });
+  // Read after the content: the page may have reloaded during the read.
   const response = mainDocument as PlaywrightResponse | null;
   let headers = null,
-    // After actions the page may be a different one, where the selector need
-    // not exist and only a load is worth waiting for.
-    content = await readContent(page, timeout, async () => {
-      if (actions.length === 0) await waitForPage();
-    }),
     landedUrl = page.url();
   let ct: string | undefined = undefined;
   let etag: string | undefined = undefined;
