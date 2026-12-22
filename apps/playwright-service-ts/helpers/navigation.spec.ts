@@ -46,6 +46,14 @@ before(async () => {
       case '/slow-missing':
         setTimeout(() => html('SLOW_DESTINATION', 404), 800);
         break;
+      case '/no-content':
+        res.writeHead(204);
+        res.end();
+        break;
+      case '/download':
+        res.writeHead(200, { 'Content-Disposition': 'attachment; filename=a.bin' });
+        res.end('DOWNLOAD');
+        break;
       case '/missing':
         html('DESTINATION_MARKER', 404);
         break;
@@ -153,6 +161,24 @@ test('reports the status of a document that arrives while the page is being read
   const result = await scrape('/busy-navigate', 500);
   assert.match(result.content, /SLOW_DESTINATION/);
   assert.equal(result.url, origin + '/slow-missing');
+  assert.equal(result.pageStatusCode, 404);
+});
+
+// Their responses arrive, but the page stays on the document it already had.
+for (const pathname of ['/no-content', '/download']) {
+  test(`keeps the status of the page when it navigates to ${pathname}`, async () => {
+    const start = `/navigate?to=${pathname}`;
+    const result = await scrape(start, 500);
+    assert.equal(result.url, origin + start);
+    assert.match(result.content, /START/);
+    assert.equal(result.pageStatusCode, 200);
+    assert.equal(result.pageError, undefined);
+  });
+}
+
+test('reports the destination when the new address has a fragment', async () => {
+  const result = await scrape('/navigate?to=/missing%23part', 500);
+  assert.equal(result.url, origin + '/missing#part');
   assert.equal(result.pageStatusCode, 404);
 });
 
