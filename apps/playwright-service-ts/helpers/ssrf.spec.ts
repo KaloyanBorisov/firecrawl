@@ -5,6 +5,7 @@ import net, { AddressInfo } from 'node:net';
 import { LookupAddress } from 'node:dns';
 import { Server } from 'proxy-chain';
 import {
+  cachedResolver,
   pinnedLookup,
   resolvePublicAddresses,
   ssrfPrepareRequest,
@@ -184,4 +185,35 @@ test('with an upstream proxy, no dnsLookup is pinned', async () => {
   });
   const result = await prepare({ hostname: 'example.test' } as never);
   assert.deepEqual(result, { upstreamProxyUrl: 'http://proxy.internal:8080' });
+});
+
+test('requests for the same host share one lookup, until it expires', async () => {
+  let lookups = 0;
+  const resolve = cachedResolver(async () => {
+    lookups++;
+    await new Promise((r) => setTimeout(r, 20));
+    return [{ address: '93.184.216.34', family: 4 }];
+  }, 100);
+  const check = () => resolvePublicAddresses('Example.com.', resolve);
+
+  await Promise.all(Array.from({ length: 50 }, check));
+  assert.deepEqual(await check(), [{ address: '93.184.216.34', family: 4 }]);
+  assert.equal(lookups, 1);
+  await resolvePublicAddresses('other.example', resolve);
+  assert.equal(lookups, 2);
+  await new Promise((r) => setTimeout(r, 200));
+  await check();
+  assert.equal(lookups, 3);
+});
+
+test('a failed lookup is not kept, and a private address stays blocked', async () => {
+  let lookups = 0;
+  const resolve = cachedResolver(async () => {
+    if (++lookups === 1) throw new Error('EAI_AGAIN');
+    return [{ address: '10.0.0.5', family: 4 }];
+  }, 60_000);
+  assert.equal(await resolvePublicAddresses('a.example', resolve), null);
+  assert.equal(await resolvePublicAddresses('a.example', resolve), null);
+  assert.equal(await resolvePublicAddresses('a.example', resolve), null);
+  assert.equal(lookups, 2);
 });

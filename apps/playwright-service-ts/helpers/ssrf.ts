@@ -5,7 +5,33 @@ import { PrepareRequestFunction, RequestError } from 'proxy-chain';
 
 type Resolver = (hostname: string) => Promise<LookupAddress[]>;
 
-const defaultResolver: Resolver = (hostname) => lookup(hostname, { all: true });
+/**
+ * Shares one lookup between all requests for the same host, and keeps its
+ * answer for `ttlMs`. Every request of every page is checked, and Node runs only
+ * four lookups at a time, so without this, pages scraped in parallel wait for
+ * seconds per request and are read before their data has arrived. Failures are
+ * not kept. Reusing an answer is safe: the proxy connects only to the addresses
+ * that were checked (see pinnedLookup).
+ */
+export const cachedResolver = (resolve: Resolver, ttlMs: number): Resolver => {
+  const answers = new Map<string, Promise<LookupAddress[]>>();
+  return (hostname) => {
+    const known = answers.get(hostname);
+    if (known) return known;
+    const answer = resolve(hostname);
+    answers.set(hostname, answer);
+    answer.then(
+      () => setTimeout(() => answers.delete(hostname), ttlMs).unref(),
+      () => answers.delete(hostname),
+    );
+    return answer;
+  };
+};
+
+const defaultResolver = cachedResolver(
+  (hostname) => lookup(hostname, { all: true }),
+  30_000,
+);
 
 /**
  * Resolves `hostname` once. Returns the addresses if all of them are public
