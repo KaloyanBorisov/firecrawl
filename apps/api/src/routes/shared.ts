@@ -362,6 +362,11 @@ export function countryCheck(
     return next();
   }
 
+  // Nothing to enforce, so don't look up (or warn about) the address.
+  if (!config.RESTRICTED_COUNTRIES?.length) {
+    return next();
+  }
+
   if (!req.ip) {
     logger.warn("IP address not found, unable to check country");
     return next();

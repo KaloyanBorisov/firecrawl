@@ -70,6 +70,7 @@ vi.mock("../../controllers/v2/crawl", () => ({
   },
 }));
 
+import { config } from "../../config";
 import {
   authMiddleware,
   checkCreditsMiddleware,
@@ -118,6 +119,20 @@ describe("countryCheck middleware", () => {
       "the agent, and browser/interact sessions is not allowed by default in your country",
     );
     expect(mocks.lookup).toHaveBeenCalled();
+  });
+
+  it("skips the lookup when no country is restricted", async () => {
+    fromCountry("XX");
+    const restricted = config.RESTRICTED_COUNTRIES;
+    config.RESTRICTED_COUNTRIES = undefined;
+    try {
+      const res = await request(app).post("/country-checked").send({});
+
+      expect(res.status).toBe(204);
+      expect(mocks.lookup).not.toHaveBeenCalled();
+    } finally {
+      config.RESTRICTED_COUNTRIES = restricted;
+    }
   });
 
   it("lets requests from other countries through", async () => {

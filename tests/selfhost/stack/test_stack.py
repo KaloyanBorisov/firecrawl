@@ -350,6 +350,17 @@ class StackTest(unittest.TestCase):
         markdown = self.markdown("/very-slow", actions=[{"type": "wait", "milliseconds": 1}])
         self.assertIn("Very slow page", markdown)
 
+    def test_routine_work_stays_out_of_the_logs(self):
+        self.markdown("/a")
+
+        def cron_ran():
+            query = "select count(*) from cron.job_run_details where status = 'succeeded'"
+            return int(compose("exec", "-T", "nuq-postgres", "psql", "-U", "postgres", "-Atc", query))
+
+        wait_for(cron_ran, "the first scheduled database job")
+        self.assertNotIn("cron job", compose("logs", "nuq-postgres"))
+        self.assertNotIn("IP address country data", compose("logs", "api"))
+
     def test_bundled_searxng_loads_our_engines(self):
         script = (
             "fetch('http://searxng:8080/config').then(r => r.json())"

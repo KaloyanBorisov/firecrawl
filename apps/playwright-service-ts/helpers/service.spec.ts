@@ -404,6 +404,12 @@ test('redacts credentials in request logs', async () => {
   assert.ok(!logs.includes('hunter2') && !logs.includes('hunter3'));
 });
 
+test('warns about the missing proxy once, not on every scrape', async () => {
+  await scrape({ url: `${siteUrl}/whoami` });
+  await scrape({ url: `${siteUrl}/whoami` });
+  assert.equal(logs.split('No proxy server provided').length - 1, 1);
+});
+
 test('skips a queued scrape whose caller has gone', async () => {
   // MAX_CONCURRENT_PAGES is 1, so the held scrape keeps the next one queued.
   releaseHeld = undefined;

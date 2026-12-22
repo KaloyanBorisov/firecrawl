@@ -51,6 +51,7 @@ engines:
     inactive: true
   - name: duckduckgo
     disabled: false
+  # Not in the default SEARXNG_ENGINES: it kept refusing access.
   - name: qwant
     disabled: false
   - name: wikipedia
