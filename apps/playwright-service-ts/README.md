@@ -42,6 +42,10 @@ curl -X POST http://localhost:3000/scrape \
 }'
 ```
 
+`timeout` (default 15000 ms) covers the whole request, including time spent
+queued. When `check_selector` never appears, the response has a `selectorError`
+naming it instead of page content.
+
 ## USING WITH FIRECRAWL
 
 Add `PLAYWRIGHT_MICROSERVICE_URL=http://localhost:3003/scrape` to `/apps/api/.env` to configure the API to use this Playwright microservice for scraping operations.

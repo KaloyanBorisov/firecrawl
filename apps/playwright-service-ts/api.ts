@@ -6,6 +6,7 @@ import {
   Request as PlaywrightRequest,
   Page,
   Response as PlaywrightResponse,
+  errors as playwrightErrors,
 } from 'playwright';
 import dotenv from 'dotenv';
 import { getError } from './helpers/get_error';
@@ -28,6 +29,7 @@ import {
   withProfileLock,
 } from './helpers/profiles';
 import { readContent } from './helpers/content';
+import { startDeadline } from './helpers/deadline';
 import { createBrowserManager } from './browser-manager';
 import {
   buildDesktopChromeUserAgent,
@@ -99,6 +101,27 @@ class InsecureConnectionError extends Error {
   ) {
     super(`Blocked insecure target URL "${blockedUrl}": ${reason}`);
     this.name = 'InsecureConnectionError';
+  }
+}
+
+class SelectorNotFoundError extends Error {
+  constructor(
+    public readonly selector: string,
+    status: number | undefined,
+    cause: unknown,
+  ) {
+    const reason =
+      cause instanceof playwrightErrors.TimeoutError
+        ? 'did not appear on the page in time'
+        : `could not be used: ${
+            cause instanceof Error ? cause.message.split('\n')[0] : String(cause)
+          }`;
+    const page =
+      status !== undefined && status !== 200
+        ? ` (the page answered with status ${status})`
+        : '';
+    super(`waitFor selector "${selector}" ${reason}${page}`);
+    this.name = 'SelectorNotFoundError';
   }
 }
 
@@ -376,13 +399,13 @@ const scrapePage = async (
   url: string,
   waitUntil: PageWaitUntil,
   waitAfterLoad: number,
-  timeout: number,
+  deadline: ReturnType<typeof startDeadline>,
   checkSelector: string | undefined,
   securityState: ContextSecurityState,
   actions: PageAction[] = [],
 ) => {
   console.log(
-    `Navigating to ${url} with waitUntil: ${waitUntil} and timeout: ${timeout}ms`,
+    `Navigating to ${url} with waitUntil: ${waitUntil} and timeout: ${deadline.total()}ms`,
   );
   // The page can navigate again during the extra wait or the actions, so keep
   // the latest main-frame document instead of the one page.goto returns.
@@ -396,7 +419,7 @@ const scrapePage = async (
     }
   });
   try {
-    await page.goto(url, { waitUntil, timeout });
+    await page.goto(url, { waitUntil, timeout: deadline.total() });
   } catch (error) {
     if (securityState.blockedNavigationRequestUrl) {
       throw new InsecureConnectionError(
@@ -414,20 +437,29 @@ const scrapePage = async (
 
     if (checkSelector) {
       try {
-        await page.waitForSelector(checkSelector, { timeout });
+        await page.waitForSelector(checkSelector, {
+          timeout: deadline.forStep(),
+        });
       } catch (error) {
-        throw new Error('Required selector not found');
+        const document = mainDocument as PlaywrightResponse | null;
+        throw new SelectorNotFoundError(
+          checkSelector,
+          document?.status(),
+          error,
+        );
       }
     }
   };
   await waitForPage();
 
   const actionResults =
-    actions.length > 0 ? await runActions(page, actions, timeout) : undefined;
+    actions.length > 0
+      ? await runActions(page, actions, deadline.forStep)
+      : undefined;
 
   // After actions the page may be a different one, where the selector need
   // not exist and only a load is worth waiting for.
-  let content = await readContent(page, timeout, async () => {
+  let content = await readContent(page, deadline.total(), async () => {
     if (actions.length === 0) await waitForPage();
   });
   // Read after the content: the page may have reloaded during the read.
@@ -722,7 +754,8 @@ app.post('/scrape', async (req: Request, res: Response) => {
       url,
       PAGE_WAIT_UNTIL,
       wait_after_load,
-      timeout,
+      // Time spent in the queue counts: the caller's clock runs there too.
+      startDeadline(queuedAt, timeout),
       check_selector,
       securityState,
       actions,
@@ -790,6 +823,15 @@ app.post('/scrape', async (req: Request, res: Response) => {
           type: error.actionType,
           message: error.message,
         },
+      });
+    }
+    if (error instanceof SelectorNotFoundError) {
+      console.error('Selector error:', error.message);
+      // Structured for the same reason as actionError.
+      return res.json({
+        content: '',
+        pageStatusCode: 200,
+        selectorError: { selector: error.selector, message: error.message },
       });
     }
     console.error('Scrape error:', error);

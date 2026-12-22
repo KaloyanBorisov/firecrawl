@@ -236,6 +236,51 @@ test('reports the failing action instead of a partial page', async () => {
   assert.equal(body.actionError.type, 'click');
 });
 
+test('names a waitFor selector that never appears, before the timeout', async () => {
+  const started = Date.now();
+  const { status, body } = await scrape({
+    url: `${siteUrl}/actions`,
+    timeout: 3000,
+    check_selector: '#missing',
+  });
+  assert.ok(Date.now() - started < 3000);
+  assert.equal(status, 200);
+  assert.equal(body.content, '');
+  assert.equal(body.selectorError.selector, '#missing');
+  assert.match(body.selectorError.message, /"#missing" did not appear/);
+});
+
+test('waits for a selector that appears late', async () => {
+  const { body } = await scrape({ url: `${siteUrl}/actions`, check_selector: '#late' });
+  assert.equal(body.selectorError, undefined);
+  assert.ok(body.content.includes('id="late"'));
+});
+
+test('says when the selector is missing from an error page, or invalid', async () => {
+  const denied = await scrape({
+    url: `${siteUrl}/denied`,
+    timeout: 2000,
+    check_selector: '#missing',
+  });
+  assert.match(denied.body.selectorError.message, /status 403/);
+  const invalid = await scrape({ url: `${siteUrl}/actions`, check_selector: 'p[' });
+  assert.match(invalid.body.selectorError.message, /could not be used/);
+});
+
+test('all waits of a scrape share one timeout', async () => {
+  const started = Date.now();
+  const { body } = await scrape({
+    url: `${siteUrl}/actions`,
+    timeout: 3000,
+    actions: [
+      { type: 'wait', milliseconds: 1500 },
+      { type: 'wait', selector: '#missing' },
+    ],
+  });
+  assert.ok(Date.now() - started < 3000);
+  assert.equal(body.actionError.index, 1);
+});
+
 test('rejects unsupported actions before opening a page', async () => {
   const { status, body } = await scrape({
     url: `${siteUrl}/actions`,

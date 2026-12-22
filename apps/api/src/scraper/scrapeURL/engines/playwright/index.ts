@@ -54,7 +54,9 @@ export async function scrapeURLWithPlaywright(
       url: meta.rewrittenUrl ?? meta.url,
       wait_after_load: waitAfterLoad,
       check_selector: checkSelector,
-      timeout: meta.abort.scrapeTimeout(),
+      // Without a timeout from the caller, allow what the waterfall allows
+      // this engine. The service's own default is much shorter.
+      timeout: meta.abort.scrapeTimeout() ?? playwrightMaxReasonableTime(meta),
       headers: withMarkdownNegotiationHeaders(
         meta.options.headers,
         meta.options.formats,
@@ -90,6 +92,9 @@ export async function scrapeURLWithPlaywright(
       actionError: z
         .object({ index: z.number(), type: z.string(), message: z.string() })
         .optional(),
+      selectorError: z
+        .object({ selector: z.string(), message: z.string() })
+        .optional(),
     }),
     mock: meta.mock,
     abort: meta.abort.asSignal(),
@@ -98,6 +103,12 @@ export async function scrapeURLWithPlaywright(
   if (response.actionError) {
     throw new ActionError(
       `PLAYWRIGHT_ACTION_FAILED: ${response.actionError.message}`,
+    );
+  }
+
+  if (response.selectorError) {
+    throw new ActionError(
+      `WAIT_FOR_SELECTOR_FAILED: ${response.selectorError.message}`,
     );
   }
 

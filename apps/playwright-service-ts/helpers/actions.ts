@@ -1,5 +1,6 @@
 import { Page } from 'playwright';
 import { readContent } from './content';
+import type { TimeLeft } from './deadline';
 
 /**
  * Page actions for the self-hosted Playwright service.
@@ -70,19 +71,24 @@ export function validateActions(actions: unknown): PageAction[] {
 
 // Short settle after actions that can trigger network-loaded content
 // (infinite scroll, "load more" buttons). Bounded so it never stalls a scrape.
-async function settle(page: Page, timeout: number) {
+async function settle(page: Page, timeLeft: TimeLeft) {
   try {
     await page.waitForLoadState('networkidle', {
-      timeout: Math.min(timeout, 3000),
+      timeout: Math.min(timeLeft(), 3000),
     });
   } catch {
     // networkidle is best-effort; pages with long-polling never reach it.
   }
 }
 
-async function scrollOnce(page: Page, direction: 'up' | 'down', selector?: string) {
+async function scrollOnce(
+  page: Page,
+  direction: 'up' | 'down',
+  timeLeft: TimeLeft,
+  selector?: string,
+) {
   if (selector) {
-    await page.locator(selector).first().scrollIntoViewIfNeeded();
+    await page.locator(selector).first().scrollIntoViewIfNeeded({ timeout: timeLeft() });
     return;
   }
   await page.evaluate((dir: 'up' | 'down') => {
@@ -100,7 +106,7 @@ async function scrollOnce(page: Page, direction: 'up' | 'down', selector?: strin
 export async function runActions(
   page: Page,
   actions: PageAction[],
-  timeout: number,
+  timeLeft: TimeLeft,
 ): Promise<ActionResults> {
   const results: ActionResults = { scrapes: [], javascriptReturns: [] };
 
@@ -111,15 +117,15 @@ export async function runActions(
       switch (action.type) {
         case 'wait':
           if (action.selector) {
-            await page.waitForSelector(action.selector, { timeout });
+            await page.waitForSelector(action.selector, { timeout: timeLeft() });
           } else {
             await page.waitForTimeout(action.milliseconds ?? 0);
           }
           break;
 
         case 'scroll':
-          await scrollOnce(page, action.direction ?? 'down', action.selector);
-          await settle(page, timeout);
+          await scrollOnce(page, action.direction ?? 'down', timeLeft, action.selector);
+          await settle(page, timeLeft);
           break;
 
         case 'click':
@@ -127,12 +133,12 @@ export async function runActions(
             const loc = page.locator(action.selector);
             const n = await loc.count();
             for (let j = 0; j < n; j++) {
-              await loc.nth(j).click({ timeout });
+              await loc.nth(j).click({ timeout: timeLeft() });
             }
           } else {
-            await page.locator(action.selector).first().click({ timeout });
+            await page.locator(action.selector).first().click({ timeout: timeLeft() });
           }
-          await settle(page, timeout);
+          await settle(page, timeLeft);
           break;
 
         case 'write':
@@ -141,11 +147,11 @@ export async function runActions(
 
         case 'press':
           await page.keyboard.press(action.key);
-          await settle(page, timeout);
+          await settle(page, timeLeft);
           break;
 
         case 'scrape': {
-          const html = await readContent(page, timeout);
+          const html = await readContent(page, timeLeft());
           results.scrapes.push({ url: page.url(), html });
           break;
         }
