@@ -1,3 +1,4 @@
+import type { Server as HttpServer } from 'node:http';
 import express, { Request, Response } from 'express';
 import {
   chromium,
@@ -69,6 +70,9 @@ const CLOSE_TIMEOUT_MS = Math.max(
   1000,
   Number.parseInt(process.env.CLOSE_TIMEOUT_MS ?? '10000', 10) || 10000,
 );
+// How long running scrapes may take to finish on shutdown. Docker kills the
+// container 10 s after asking it to stop, and closing the browser takes time.
+const DRAIN_TIMEOUT_MS = 8000;
 
 // Having zero available permits is normal: callers routinely have more scrapes
 // in flight than MAX_CONCURRENT_PAGES, and requests queue. What is not normal
@@ -267,6 +271,9 @@ interface UrlModel {
 const browserManager = createBrowserManager(() =>
   chromium.launch({
     headless: true,
+    // Playwright would kill the browser at once; shutDown lets scrapes finish.
+    handleSIGINT: false,
+    handleSIGTERM: false,
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -352,10 +359,6 @@ const createContext = async (
   );
 
   return { context: newContext, securityState };
-};
-
-const shutdownBrowser = async () => {
-  await browserManager.closeBrowser();
 };
 
 // origin + path only: query strings on login redirects can carry tokens.
@@ -619,10 +622,14 @@ app.post('/scrape', async (req: Request, res: Response) => {
   await pageSemaphore.acquire();
 
   const waitedMs = Date.now() - queuedAt;
-  if (clientGone || waitedMs > timeout) {
+  if (clientGone || stopping || waitedMs > timeout) {
     pageSemaphore.release();
     if (!clientGone) {
-      res.status(503).json({ error: 'Queued longer than the request timeout' });
+      res.status(503).json({
+        error: stopping
+          ? 'The service is shutting down'
+          : 'Queued longer than the request timeout',
+      });
     }
     return;
   }
@@ -841,6 +848,43 @@ app.post('/scrape', async (req: Request, res: Response) => {
   }
 });
 
+let server: HttpServer | undefined;
+let stopping = false;
+
+// Finish what is running, then exit. Scrapes still in the queue are refused.
+const shutDown = async (signal: string) => {
+  if (stopping) return;
+  stopping = true;
+  console.log(`${signal} received, finishing running scrapes`);
+
+  let connectionsOpen = server !== undefined;
+  server?.close(() => {
+    connectionsOpen = false;
+  });
+  const running = () =>
+    MAX_CONCURRENT_PAGES - pageSemaphore.getAvailablePermits();
+  const giveUpAt = Date.now() + DRAIN_TIMEOUT_MS;
+  // Both: a scrape whose caller has gone may still be saving its profile.
+  while ((connectionsOpen || running() > 0) && Date.now() < giveUpAt) {
+    server?.closeIdleConnections();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  if (running() > 0) {
+    console.warn(`Stopping with ${running()} scrape(s) unfinished`);
+  }
+
+  await Promise.race([
+    browserManager.closeBrowser().catch((error) => {
+      console.warn('Failed to close the browser:', error);
+    }),
+    new Promise((resolve) => setTimeout(resolve, 1000)),
+  ]);
+  console.log('Shut down');
+  process.exit(0);
+};
+process.on('SIGTERM', shutDown);
+process.on('SIGINT', shutDown);
+
 const start = async () => {
   // The proxy setting is fixed for the life of the process, so say it once at
   // startup rather than on every /scrape request.
@@ -851,7 +895,7 @@ const start = async () => {
   }
   ssrfProxyPort = await startSSRFProxy();
   await initializeBrowser();
-  app.listen(port, () => {
+  server = app.listen(port, () => {
     console.log(`Server is running on port ${port}`);
   });
 };
@@ -859,12 +903,3 @@ start().catch((error) => {
   console.error('Failed to start server:', error);
   process.exit(1);
 });
-
-if (require.main === module) {
-  process.on('SIGINT', () => {
-    shutdownBrowser().then(() => {
-      console.log('Browser closed');
-      process.exit(0);
-    });
-  });
-}

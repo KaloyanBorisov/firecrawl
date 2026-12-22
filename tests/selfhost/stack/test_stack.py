@@ -8,6 +8,7 @@ Uses its own compose project and port, so a running stack is not affected.
 import json
 import os
 import subprocess
+import threading
 import time
 import unittest
 import urllib.error
@@ -140,6 +141,27 @@ class StackTest(unittest.TestCase):
         wait_for(browser_ready, "the browser service")
         self.assertIn("sid=stack-token", self.markdown("/whoami", profile=profile))
         self.assertIn("none", self.markdown("/whoami"))
+
+    def test_stopping_the_browser_lets_a_scrape_finish(self):
+        answers = []
+        # Actions need the browser, so no other engine can step in.
+        options = {"actions": [{"type": "wait", "milliseconds": 7000}], "timeout": 60000}
+        running = threading.Thread(target=lambda: answers.append(scrape("/a?stopping", **options)))
+        running.start()
+        wait_for(lambda: "Navigating to http://site.example.com/a?stopping" in compose("logs", "playwright-service"), "the scrape")
+        try:
+            compose("stop", "playwright-service")
+            exit_code = inspect("playwright-service", "{{.State.ExitCode}}")
+            logs = compose("logs", "--tail", "30", "playwright-service")
+        finally:
+            compose("start", "playwright-service")
+            running.join()
+            wait_for(browser_ready, "the browser service")
+        self.assertEqual(exit_code, "0", logs)
+        self.assertIn("Shut down", logs)
+        self.assertNotIn("unfinished", logs)
+        self.assertEqual(answers[0][0], 200, answers)
+        self.assertIn("Page /a", answers[0][1]["data"]["markdown"])
 
     def test_search_as_the_mcp_server_sends_it(self):
         status, body = call(
