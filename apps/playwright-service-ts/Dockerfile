@@ -33,4 +33,5 @@ EXPOSE ${PORT}
 
 USER node
 
-CMD [ "pnpm", "start" ]
+# Not through pnpm, so that the stop signal reaches the service.
+CMD [ "node", "dist/api.js" ]
