@@ -241,6 +241,18 @@ class StackTest(unittest.TestCase):
         self.assertIn("This page is gone", body["data"]["markdown"])
         self.assertEqual(body["data"]["metadata"]["statusCode"], 404)
 
+    def test_status_ignores_a_response_the_page_never_shows(self):
+        status, body = scrape("/stays", waitFor=2000)
+        self.assertEqual(status, 200, body)
+        self.assertIn("This page stays", body["data"]["markdown"])
+        self.assertEqual(body["data"]["metadata"]["statusCode"], 200)
+
+    def test_a_page_that_goes_blank_is_read_without_the_browser(self):
+        status, body = scrape("/goes-blank", waitFor=2000)
+        self.assertEqual(status, 200, body)
+        self.assertIn("Readable without a browser", body["data"]["markdown"])
+        self.assertIn("about:blank", compose("logs", "playwright-service"))
+
     def webdriver_flag(self):
         script = "return String(navigator.webdriver)"
         status, body = scrape("/a", actions=[{"type": "executeJavascript", "script": script}])

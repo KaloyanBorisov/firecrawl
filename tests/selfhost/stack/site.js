@@ -39,6 +39,14 @@ const files = {
     "text/html",
     "<title>Jump</title><script>setTimeout(() => { location.href = '/gone'; }, 200)</script>",
   ],
+  "/stays": [
+    "text/html",
+    "<title>Stays</title><h1>This page stays</h1><script>setTimeout(() => { location.href = '/no-content'; }, 200)</script>",
+  ],
+  "/goes-blank": [
+    "text/html",
+    "<title>Goes blank</title><h1>Readable without a browser</h1><script>setTimeout(() => { location.href = 'about:blank'; }, 200)</script>",
+  ],
 };
 for (const page of ["/bad/", "/bad/one", "/bad/two", "/gz/", "/gz/one"]) {
   files[page] = ["text/html", `<title>${page}</title><h1>Page ${page}</h1>`];
@@ -73,6 +81,9 @@ http
     if (url.pathname === "/gone") {
       res.writeHead(404, { "Content-Type": "text/html" });
       return res.end("<title>Gone</title><h1>This page is gone</h1>");
+    }
+    if (url.pathname === "/no-content") {
+      return res.writeHead(204).end();
     }
     if (url.pathname === "/blocked") {
       res.writeHead(403, { "Content-Type": "text/html" });

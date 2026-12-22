@@ -85,6 +85,23 @@ before(async () => {
         return html(`<p>cookie=[${req.headers.cookie ?? ''}]</p>`);
       case '/refresh':
         return html('<p>refreshed</p>', { 'Set-Cookie': 'sid=fresh; Path=/; Max-Age=3600' });
+      case '/refresh-then-204':
+        return html(`<p>stays</p><script>setTimeout(() => (location.href = '/204'), 100)</script>`, {
+          'Set-Cookie': 'sid=fresh; Path=/; Max-Age=3600',
+        });
+      case '/204':
+        return res.writeHead(204).end();
+      case '/goes-nowhere':
+        return html(`<p>gone soon</p><script>setTimeout(() => (location.href = '${url.searchParams.get('to')}'), 100)</script>`);
+      case '/drops':
+        return res.destroy();
+      case '/unusable':
+        // An error status on a download makes Chromium show its own error page.
+        return res.writeHead(500, { 'Content-Disposition': 'attachment; filename=a.bin' }).end('x');
+      case '/goes-blank':
+        return html(`<p>gone soon</p><script>setTimeout(() => (location.href = 'about:blank'), 100)</script>`, {
+          'Set-Cookie': 'sid=blank; Path=/; Max-Age=3600',
+        });
       case '/denied':
         return html('<p>denied</p>', { 'Set-Cookie': 'sid=; Path=/; Max-Age=0' }, 403);
       case '/private':
@@ -321,6 +338,42 @@ test('error pages and login redirects never overwrite a good session', async () 
   const login = await scrape({ url: `${siteUrl}/private`, profile: { name: 'guarded' } });
   assert.ok(login.body.content.includes('please sign in'));
   assert.equal((await readProfile('guarded')).cookies[0].value, 'good');
+});
+
+test('a navigation that never replaces the page does not stop the profile being saved', async () => {
+  await seedProfile('stays', 'old');
+  const { body } = await scrape({
+    url: `${siteUrl}/refresh-then-204`,
+    wait_after_load: 500,
+    profile: { name: 'stays' },
+  });
+  assert.equal(body.pageStatusCode, 200);
+  assert.ok(body.content.includes('stays'));
+  assert.equal((await readProfile('stays')).cookies[0].value, 'fresh');
+});
+
+test('a page that ends on about:blank is a clear error, and saves no profile', async () => {
+  await seedProfile('blank', 'good');
+  const { status, body } = await scrape({
+    url: `${siteUrl}/goes-blank`,
+    wait_after_load: 500,
+    profile: { name: 'blank' },
+  });
+  assert.equal(status, 500);
+  assert.match(body.error, /ended on "about:blank"/);
+  assert.equal((await readProfile('blank')).cookies[0].value, 'good');
+});
+
+test("the browser's own error page is a clear error, not a page with status 200", async () => {
+  const unusable = await scrape({
+    url: `${siteUrl}/goes-nowhere?to=/unusable`,
+    wait_after_load: 500,
+  });
+  assert.equal(unusable.status, 500);
+  assert.match(unusable.body.error, /ended on "chrome-error:/);
+  // The service's own proxy answers for a connection that breaks.
+  const dropped = await scrape({ url: `${siteUrl}/goes-nowhere?to=/drops`, wait_after_load: 500 });
+  assert.ok(dropped.body.pageStatusCode >= 500);
 });
 
 test('rejects profile names that could escape the profiles dir', async () => {

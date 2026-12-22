@@ -151,8 +151,7 @@ export async function runActions(
           break;
 
         case 'scrape': {
-          const html = await readContent(page, timeLeft());
-          results.scrapes.push({ url: page.url(), html });
+          results.scrapes.push(await readContent(page, timeLeft()));
           break;
         }
 

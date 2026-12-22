@@ -5,7 +5,6 @@ import {
   Route,
   Request as PlaywrightRequest,
   Page,
-  Response as PlaywrightResponse,
   errors as playwrightErrors,
 } from 'playwright';
 import dotenv from 'dotenv';
@@ -28,7 +27,7 @@ import {
   shouldSaveProfile,
   withProfileLock,
 } from './helpers/profiles';
-import { readContent } from './helpers/content';
+import { readContent, trackDocumentResponse } from './helpers/content';
 import { startDeadline } from './helpers/deadline';
 import { createBrowserManager } from './browser-manager';
 import {
@@ -122,6 +121,15 @@ class SelectorNotFoundError extends Error {
         : '';
     super(`waitFor selector "${selector}" ${reason}${page}`);
     this.name = 'SelectorNotFoundError';
+  }
+}
+
+class NoResponseError extends Error {
+  constructor(url: string) {
+    super(
+      `The page ended on "${url}", which did not come from a server, so it has no status.`,
+    );
+    this.name = 'NoResponseError';
   }
 }
 
@@ -407,17 +415,9 @@ const scrapePage = async (
   console.log(
     `Navigating to ${url} with waitUntil: ${waitUntil} and timeout: ${deadline.total()}ms`,
   );
-  // The page can navigate again during the extra wait or the actions, so keep
-  // the latest main-frame document instead of the one page.goto returns.
-  let mainDocument: PlaywrightResponse | null = null;
-  page.on('response', (candidate) => {
-    if (
-      candidate.request().isNavigationRequest() &&
-      candidate.frame() === page.mainFrame()
-    ) {
-      mainDocument = candidate;
-    }
-  });
+  // The page can navigate again during the extra wait or the actions, so follow
+  // the current document instead of using the response page.goto returns.
+  const documentResponse = trackDocumentResponse(page);
   try {
     await page.goto(url, { waitUntil, timeout: deadline.total() });
   } catch (error) {
@@ -441,10 +441,9 @@ const scrapePage = async (
           timeout: deadline.forStep(),
         });
       } catch (error) {
-        const document = mainDocument as PlaywrightResponse | null;
         throw new SelectorNotFoundError(
           checkSelector,
-          document?.status(),
+          documentResponse()?.status(),
           error,
         );
       }
@@ -459,37 +458,36 @@ const scrapePage = async (
 
   // After actions the page may be a different one, where the selector need
   // not exist and only a load is worth waiting for.
-  let content = await readContent(page, deadline.total(), async () => {
+  const document = await readContent(page, deadline.total(), async () => {
     if (actions.length === 0) await waitForPage();
   });
-  // Read after the content: the page may have reloaded during the read.
-  const response = mainDocument as PlaywrightResponse | null;
-  let headers = null,
-    landedUrl = page.url();
+  // Nothing may be awaited in between: the page can navigate again.
+  const response = documentResponse();
+  if (!response) throw new NoResponseError(document.url);
+  let content = document.html,
+    landedUrl = document.url;
   let ct: string | undefined = undefined;
   let etag: string | undefined = undefined;
-  if (response) {
-    headers = await response.allHeaders();
-    ct = Object.entries(headers).find(
-      ([key]) => key.toLowerCase() === 'content-type',
-    )?.[1];
-    const mediaType = ct?.split(';')[0]?.trim().toLowerCase();
-    const rawEtag = Object.entries(headers).find(
-      ([key]) => key.toLowerCase() === 'etag',
-    )?.[1];
-    const trimmedEtag = rawEtag?.trim();
-    if (trimmedEtag) {
-      etag = trimmedEtag;
-    }
-    if (
-      mediaType === 'application/json' ||
-      mediaType === 'text/plain' ||
-      mediaType === 'text/markdown' ||
-      mediaType === 'text/x-markdown'
-    ) {
-      content = (await response.body()).toString('utf8'); // TODO: determine real encoding
-      landedUrl = response.url();
-    }
+  const headers = await response.allHeaders();
+  ct = Object.entries(headers).find(
+    ([key]) => key.toLowerCase() === 'content-type',
+  )?.[1];
+  const mediaType = ct?.split(';')[0]?.trim().toLowerCase();
+  const rawEtag = Object.entries(headers).find(
+    ([key]) => key.toLowerCase() === 'etag',
+  )?.[1];
+  const trimmedEtag = rawEtag?.trim();
+  if (trimmedEtag) {
+    etag = trimmedEtag;
+  }
+  if (
+    mediaType === 'application/json' ||
+    mediaType === 'text/plain' ||
+    mediaType === 'text/markdown' ||
+    mediaType === 'text/x-markdown'
+  ) {
+    content = (await response.body()).toString('utf8'); // TODO: determine real encoding
+    landedUrl = response.url();
   }
 
   return {
@@ -498,8 +496,7 @@ const scrapePage = async (
     // (covers HTTP 3xx and client-side redirects), response.url() for raw
     // JSON/text bodies, which come from the main-document response.
     url: landedUrl,
-    status: response ? response.status() : null,
-    headers,
+    status: response.status(),
     contentType: ct,
     actions: actionResults,
     etag,
@@ -827,6 +824,11 @@ app.post('/scrape', async (req: Request, res: Response) => {
         pageStatusCode: 200,
         selectorError: { selector: error.selector, message: error.message },
       });
+    }
+    if (error instanceof NoResponseError) {
+      console.error('Scrape error:', error.message);
+      // A failure, so that the API tries another engine.
+      return res.status(500).json({ error: error.message });
     }
     console.error('Scrape error:', error);
     res
