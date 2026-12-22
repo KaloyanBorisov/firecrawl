@@ -554,6 +554,19 @@ async function selectFallbackList(
     }
   }
 
+  // An engine that cannot wait for the selector would return the page without
+  // it as a success. File parsers have no selectors to wait for.
+  if (
+    meta.featureFlags.has("waitForSelector") &&
+    scoredConditionalFlags.has("waitForSelector")
+  ) {
+    selectedEngines = selectedEngines.filter(
+      x =>
+        !x.unsupportedFeatures.has("waitForSelector") ||
+        isFileOnlyEngine(requireEngine(x.engine)),
+    );
+  }
+
   // A file flag means the URL is known to serve that file type. An engine
   // that cannot parse it would only rediscover the type and ask for the same
   // flag again, so it must not outrank the parser.

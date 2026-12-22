@@ -336,6 +336,20 @@ class StackTest(unittest.TestCase):
         # installed, so another try could not get a different answer.
         self.assertIn("Blocked request number 1", body["data"]["markdown"])
 
+    def test_a_missing_selector_is_named_and_never_a_success(self):
+        for options in ({"timeout": 8000}, {}):
+            with self.subTest(options):
+                started = time.time()
+                _, body = scrape("/a", waitFor="#missing", **options)
+                self.assertEqual(body.get("code"), "SCRAPE_ACTION_ERROR", body)
+                self.assertIn("#missing", body["error"])
+                self.assertLess(time.time() - started, options.get("timeout", 45000) / 1000)
+
+    def test_a_slow_page_loads_without_a_timeout_option(self):
+        # The action keeps the fetch engine from answering instead.
+        markdown = self.markdown("/very-slow", actions=[{"type": "wait", "milliseconds": 1}])
+        self.assertIn("Very slow page", markdown)
+
     def test_bundled_searxng_loads_our_engines(self):
         script = (
             "fetch('http://searxng:8080/config').then(r => r.json())"

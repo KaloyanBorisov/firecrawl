@@ -35,7 +35,11 @@ const metaFor = (options: Options, flags: Array<string> = []) =>
   }) as unknown as Meta;
 
 const sentBody = () =>
-  fetchMock.mock.calls[0][0].body as { actions?: unknown; profile?: unknown };
+  fetchMock.mock.calls[0][0].body as {
+    actions?: unknown;
+    profile?: unknown;
+    timeout?: unknown;
+  };
 
 beforeEach(() => {
   fetchMock.mockReset();
@@ -107,6 +111,28 @@ describe("playwright engine", () => {
     await expect(run).rejects.toThrow(/no such element/);
   });
 
+  it("names the missing waitFor selector in the error", async () => {
+    fetchMock.mockResolvedValue({
+      content: "",
+      pageStatusCode: 200,
+      selectorError: { selector: "#x", message: 'selector "#x" is missing' },
+    });
+    const run = scrapeURLWithPlaywright(metaFor({ waitFor: "#x" }));
+    await expect(run).rejects.toBeInstanceOf(ActionError);
+    await expect(run).rejects.toThrow(/WAIT_FOR_SELECTOR_FAILED.*"#x"/);
+  });
+
+  it("always sends a timeout, using the engine's budget when the caller set none", async () => {
+    await scrapeURLWithPlaywright(metaFor({}));
+    expect(sentBody().timeout).toBe(30_000);
+
+    fetchMock.mockClear();
+    const meta = metaFor({ waitFor: "#x" });
+    meta.abort.scrapeTimeout = () => undefined;
+    await scrapeURLWithPlaywright(meta);
+    expect(sentBody().timeout).toBe(40_000);
+  });
+
   it("budgets time for waits and actions", () => {
     expect(playwrightMaxReasonableTime(metaFor({}))).toBe(30_000);
     expect(
@@ -150,6 +176,15 @@ describe("engine selection without Fire Engine", () => {
     );
     expect(list[0].engine).toBe("playwright");
     expect(list[0].unsupportedFeatures.has("actions")).toBe(false);
+  });
+
+  it("never falls back to an engine that cannot wait for the selector", async () => {
+    // skipTlsVerification is on by default and fetch supports it.
+    const flags = ["waitFor", "waitForSelector", "skipTlsVerification"];
+    expect(await engines({ waitFor: "#x" }, flags)).toEqual(["playwright"]);
+    expect(await engines({ waitFor: "#x" }, [...flags, "pdf"])).toEqual([
+      "pdf",
+    ]);
   });
 
   it("uses playwright for a login profile and never falls back to an anonymous fetch", async () => {

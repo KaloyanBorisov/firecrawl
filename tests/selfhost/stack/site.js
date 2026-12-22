@@ -87,6 +87,13 @@ http
       }, 12_000);
       return;
     }
+    if (url.pathname === "/very-slow") {
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "text/html" });
+        res.end("<title>Very slow</title><h1>Very slow page</h1>");
+      }, 18_000);
+      return;
+    }
     if (url.pathname === "/hang") {
       return; // Accepts the request and never answers.
     }
