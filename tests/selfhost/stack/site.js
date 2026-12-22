@@ -3,6 +3,7 @@ const http = require("node:http");
 const { gzipSync } = require("node:zlib");
 
 let flakyRequests = 0;
+let blockedRequests = 0;
 
 const SITE = "http://site.example.com";
 const sitemap = (...urls) =>
@@ -72,6 +73,12 @@ http
     if (url.pathname === "/gone") {
       res.writeHead(404, { "Content-Type": "text/html" });
       return res.end("<title>Gone</title><h1>This page is gone</h1>");
+    }
+    if (url.pathname === "/blocked") {
+      res.writeHead(403, { "Content-Type": "text/html" });
+      return res.end(
+        `<title>Blocked</title><h1>Blocked request number ${++blockedRequests}</h1>`,
+      );
     }
     if (url.pathname === "/slow") {
       setTimeout(() => {

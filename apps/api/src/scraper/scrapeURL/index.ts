@@ -18,6 +18,7 @@ import { logger as _logger } from "../../lib/logger";
 import type { Engine, EngineScrapeResult, FeatureFlag } from "./engines";
 import {
   buildFallbackList,
+  hasPageEngineSupporting,
   getEngineMaxReasonableTime,
   resolveCandidateEngines,
   scrapeURLWithEngine,
@@ -928,7 +929,9 @@ async function scrapeURLLoopIterInner(
     if (
       isLikelyProxyError &&
       meta.options.proxy === "auto" &&
-      !meta.featureFlags.has("stealthProxy")
+      !meta.featureFlags.has("stealthProxy") &&
+      // Without such an engine the retry would only repeat the same request.
+      hasPageEngineSupporting(meta, "stealthProxy")
     ) {
       meta.logger.info(
         "Scrape via " +
@@ -1029,7 +1032,7 @@ async function scrapeURLLoop(meta: Meta): Promise<ScrapeUrlResponse> {
         fallbackList.every(engine => engine.unsupportedFeatures.has("actions"))
       ) {
         throw new ActionsNotSupportedError(
-          "Actions are not supported by any available engines. Actions require Fire Engine (fire-engine) to be enabled.",
+          "None of the engines available for this scrape support actions. Actions need a browser engine such as Playwright, and they cannot run on files such as PDFs.",
         );
       }
     }
