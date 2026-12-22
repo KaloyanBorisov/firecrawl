@@ -126,6 +126,12 @@ class StackTest(unittest.TestCase):
         _, body = scrape("/a", actions=[{"type": "screenshot"}])
         self.assertEqual(body["code"], "SCRAPE_ACTION_ERROR")
 
+    def test_actions_on_a_file_are_refused_clearly(self):
+        _, body = scrape("/file.pdf", actions=[{"type": "wait", "milliseconds": 1}])
+        self.assertEqual(body["code"], "SCRAPE_ACTIONS_NOT_SUPPORTED")
+        self.assertIn("cannot run on files", body["error"])
+        self.assertNotIn("Fire Engine", body["error"])
+
     def test_login_profile_survives_a_restart_and_stays_private(self):
         profile = {"name": "stack"}
         self.markdown("/account", profile=profile)
@@ -321,6 +327,14 @@ class StackTest(unittest.TestCase):
         status, body = scrape("/flaky")
         self.assertEqual(status, 200, body)
         self.assertEqual(body["data"]["metadata"]["statusCode"], 200)
+
+    def test_a_blocked_page_is_requested_once(self):
+        status, body = scrape("/blocked", proxy="auto")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["data"]["metadata"]["statusCode"], 403)
+        # The page shows how often it was requested. No stealth engine is
+        # installed, so another try could not get a different answer.
+        self.assertIn("Blocked request number 1", body["data"]["markdown"])
 
     def test_bundled_searxng_loads_our_engines(self):
         script = (

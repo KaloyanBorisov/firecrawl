@@ -343,6 +343,29 @@ export async function buildFallbackList(
   return selected;
 }
 
+/**
+ * Whether an enabled engine that loads pages supports the flag. Cache engines
+ * never contact the site, and file engines only parse what was downloaded.
+ */
+export function hasPageEngineSupporting(
+  meta: Meta,
+  flag: FeatureFlag,
+): boolean {
+  const { forceEngine } = meta.internalOptions;
+  const forced =
+    forceEngine === undefined ? undefined : new Set([forceEngine].flat());
+  return service.engines
+    .enabled()
+    .some(
+      engine =>
+        (forced === undefined || forced.has(engine.name)) &&
+        engine.cache !== true &&
+        !isFileOnlyEngine(engine) &&
+        hasFeature(engine.features, flag) &&
+        isEngineAllowedByPolicy(meta, engine.name),
+    );
+}
+
 async function selectFallbackList(
   meta: Meta,
 ): Promise<Array<FallbackEngineEntry>> {

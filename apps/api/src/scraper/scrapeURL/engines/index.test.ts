@@ -12,6 +12,7 @@ import {
   coreEngineFeatures,
   coreEngines,
   getEngineMaxReasonableTime,
+  hasPageEngineSupporting,
   scrapeURLWithEngine,
 } from "./index";
 import type { Engine, EngineScrapeResult, FeatureFlag } from "./index";
@@ -203,6 +204,27 @@ describe("engine registry integration", () => {
       makeMeta({ forceEngine: explicitEngine.name }),
     );
     expect(forced.map(e => e.engine)).toEqual(["custom;explicit"]);
+  });
+
+  it("finds a page engine for a flag only when one can be used", () => {
+    const stealth = { features: { stealthProxy: true } };
+    const supports = (meta = makeMeta()) =>
+      hasPageEngineSupporting(meta, "stealthProxy");
+    const playwright = makeEngine("playwright");
+
+    install([
+      playwright,
+      makeEngine("pdf", { ...stealth, fileOnly: true }),
+      makeEngine("custom;cache", { ...stealth, cache: true }),
+      makeEngine("custom;off", { ...stealth, enabled: () => false }),
+    ]);
+    expect(supports()).toBe(false);
+
+    const capable = makeEngine("custom;stealth", stealth);
+    install([playwright, capable]);
+    expect(supports()).toBe(true);
+    expect(supports(makeMeta({ forceEngine: capable.name }))).toBe(true);
+    expect(supports(makeMeta({ forceEngine: "playwright" }))).toBe(false);
   });
 
   it("honors last-wins engine replacement during selection and dispatch", async () => {
