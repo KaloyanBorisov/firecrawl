@@ -195,6 +195,7 @@ class ComposeTest(unittest.TestCase):
         env = self.services["api"]["environment"]
         self.assertEqual(env["SEARXNG_ENDPOINT"], "${SEARXNG_ENDPOINT-http://searxng:8080}")
         self.assertIn("mojeek", env["SEARXNG_ENGINES"])
+        self.assertNotIn("qwant", env["SEARXNG_ENGINES"])
         self.assertIn("max-http-header-size", env["NODE_OPTIONS"])
         self.assertEqual(env["USE_GO_MARKDOWN_PARSER"], "${USE_GO_MARKDOWN_PARSER:-true}")
         self.assertIn("./searxng:/etc/searxng:ro", self.services["searxng"]["volumes"])
@@ -210,6 +211,11 @@ class ComposeTest(unittest.TestCase):
         self.assertEqual(env["PROFILES_DIR"], "/data/profiles")
         self.assertEqual(env["BLOCK_MEDIA"], "${BLOCK_MEDIA:-true}")
         self.assertEqual(env["PAGE_WAIT_UNTIL"], "${PAGE_WAIT_UNTIL:-domcontentloaded}")
+
+    def test_the_api_does_not_wait_long_for_healthy_services(self):
+        for name in ("rabbitmq", "nuq-postgres"):
+            check = self.services[name]["healthcheck"]
+            self.assertEqual((check["start_interval"], check["start_period"]), ("1s", "30s"), name)
 
     def test_foundationdb_is_opt_in(self):
         for name in ("foundationdb", "foundationdb-init"):

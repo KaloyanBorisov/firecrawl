@@ -91,8 +91,10 @@ to answer bursts of queries from one IP with an anti-bot page.
   so enabling the limiter later would not throttle the API.
 - Set `SEARXNG_SECRET` in `.env` to a random string.
 - `SEARXNG_ENGINES` picks the engines (default
-  `google,bing,brave,duckduckgo,qwant,mojeek,yahoo,wikipedia`). Startpage is
+  `google,bing,brave,duckduckgo,mojeek,yahoo,wikipedia`). Startpage is
   left out: it now serves a Proof-of-Work CAPTCHA that SearXNG gives up on.
+  Qwant is left out because it kept refusing access; add `qwant` to the list
+  to try it.
   Engines that block your IP are suspended automatically; mojeek and yahoo
   keep results coming when google or duckduckgo refuse.
 - Time filters (`tbs: qdr:d|w|m|y`) map to SearXNG's `time_range`.

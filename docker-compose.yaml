@@ -49,7 +49,7 @@ x-common-env: &common-env
   # Bundled SearXNG metasearch (see the searxng service below). Set
   # SEARXNG_ENDPOINT to an empty value in .env to fall back to DuckDuckGo only.
   SEARXNG_ENDPOINT: ${SEARXNG_ENDPOINT-http://searxng:8080}
-  SEARXNG_ENGINES: ${SEARXNG_ENGINES:-google,bing,brave,duckduckgo,qwant,mojeek,yahoo,wikipedia}
+  SEARXNG_ENGINES: ${SEARXNG_ENGINES:-google,bing,brave,duckduckgo,mojeek,yahoo,wikipedia}
   SEARXNG_CATEGORIES: ${SEARXNG_CATEGORIES}
   # Some sites (e.g. Yahoo Finance) send >16KB of response headers; undici's
   # default limit makes the fetch engine fail with UND_ERR_HEADERS_OVERFLOW.
@@ -226,7 +226,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      # While starting, check every second: the API waits for this.
+      # start_interval needs Docker Engine 25 or later.
+      start_period: 30s
+      start_interval: 1s
     logging:
       driver: "json-file"
       options:
@@ -242,6 +245,9 @@ services:
     # image: ghcr.io/firecrawl/nuq-postgres:latest
     image: ghcr.io/kaloyanborisov/firecrawl-nuq-postgres:latest
     pull_policy: always
+    # pg_cron logs the full SQL of every run, several times a minute, which
+    # buries real errors. Runs are still recorded in cron.job_run_details.
+    command: postgres -c cron.log_statement=off
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
@@ -255,7 +261,8 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 5s
+      start_period: 30s
+      start_interval: 1s
     networks:
       - backend
     logging:
