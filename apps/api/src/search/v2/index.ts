@@ -18,6 +18,8 @@ export async function search({
   requestId,
   advanced = false,
   num_results = 5,
+  requestedLimit = undefined,
+  relaxedOperators = undefined,
   tbs = undefined,
   filter = undefined,
   lang = "en",
@@ -40,6 +42,10 @@ export async function search({
   requestId?: string;
   advanced?: boolean;
   num_results?: number;
+  /** The caller's unbuffered result limit before fetch buffering, when known. */
+  requestedLimit?: number;
+  /** True when query operators such as inurl: or intitle: were stripped and will be enforced on results. */
+  relaxedOperators?: boolean;
   tbs?: string;
   filter?: string;
   lang?: string;
@@ -99,6 +105,8 @@ export async function search({
     requestId,
     advanced,
     numResults: num_results,
+    ...(requestedLimit !== undefined && { requestedLimit }),
+    ...(relaxedOperators !== undefined && { relaxedOperators }),
     tbs,
     filter,
     lang,
