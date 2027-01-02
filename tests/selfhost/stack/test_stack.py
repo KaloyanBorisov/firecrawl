@@ -37,9 +37,10 @@ def compose(*args, check=True, **env):
     return run.stdout
 
 
-def call(path, body=None):
+def call(path, body=None, **headers):
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(API + path, data, {"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json", **headers}
+    request = urllib.request.Request(API + path, data, headers)
     try:
         with urllib.request.urlopen(request, timeout=90) as response:
             return response.status, json.load(response)
@@ -109,6 +110,12 @@ class StackTest(unittest.TestCase):
 
     def test_scrape_with_the_options_sdks_send(self):
         self.assertIn("Page /a", self.markdown("/a", maxAge=14400000, storeInCache=True))
+
+    def test_web_pages_may_not_use_the_api(self):
+        body = {"url": SITE + "/a"}
+        status, answer = call("/v2/scrape", body, Origin="https://evil.example")
+        self.assertEqual(status, 403, answer)
+        self.assertEqual(call("/v2/scrape", body, Origin=API)[0], 200)
 
     def test_page_actions(self):
         status, body = scrape(

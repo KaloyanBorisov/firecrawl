@@ -3,6 +3,7 @@ import { config } from "./config";
 import { shutdownLogs, shutdownTracing } from "./otel";
 import { recordError, redactedErrorLogMeta } from "./lib/otel-errors";
 import { isZeroDataRetentionActive } from "./lib/otel-tracer";
+import { crossOriginPolicy } from "./lib/cross-origin";
 import { getMatchedRoutePattern, getRoutePattern } from "./lib/http-metrics";
 import type {
   Express,
@@ -13,7 +14,6 @@ import type {
 } from "express";
 import express from "express";
 import bodyParser from "body-parser";
-import cors from "cors";
 import { createBullBoard } from "@bull-board/api";
 import { BullMQAdapter } from "@bull-board/api/bullMQAdapter";
 import { ExpressAdapter } from "@bull-board/express";
@@ -103,12 +103,11 @@ const contributedAdminInternalRouter = express.Router();
 let contributedRoutesMounted = false;
 
 app.use(responseTime());
+app.use(crossOriginPolicy(config.CORS_ALLOWED_ORIGINS ?? []));
 app.use(contributedRootRawRouter);
 
 app.use(bodyParser.urlencoded({ extended: true, verify: captureRawBody }));
 app.use(bodyParser.json({ limit: "10mb", verify: captureRawBody }));
-
-app.use(cors()); // Add this line to enable CORS
 
 app.disable("x-powered-by");
 
