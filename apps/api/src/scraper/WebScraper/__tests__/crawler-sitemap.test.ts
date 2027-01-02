@@ -90,7 +90,7 @@ describe("WebCrawler tryFetchSitemapLinks", () => {
   });
 
   it("sends custom headers only to sitemaps on the crawl's own host", async () => {
-    const sent: Record<string, unknown> = {};
+    const sent: Record<string, Record<string, string> | undefined> = {};
     mockGetLinksFromSitemap.mockImplementation(
       async ({ sitemapUrl, headers }) => {
         sent[sitemapUrl] = headers;
