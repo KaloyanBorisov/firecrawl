@@ -1,0 +1,48 @@
+# Checks the dependencies in every lockfile and manifest against the OSV
+# database. Container images are scanned by security-scan-images.yml, and
+# Dockerfiles are linted by lint-dockerfiles.yml: they are separate files because
+# GitHub applies path filters to a whole workflow. Secrets are left to GitGuardian.
+name: Security scan
+
+on:
+  # No path filter, so that "osv-pr" can be made a required check.
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 4 * * 1" # Mondays, 04:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-scan-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Compares the pull request with its base, and fails only on vulnerabilities
+  # that the pull request introduces.
+  osv-pr:
+    if: github.event_name == 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # upload-sarif
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      fail-on-vuln: true
+      upload-sarif: true
+
+  # Reports everything that is already there, without failing.
+  osv-full:
+    if: github.event_name != 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write # upload-sarif
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      scan-args: "-r ./"
+      fail-on-vuln: false
+      upload-sarif: true

@@ -1,0 +1,40 @@
+name: Lint Dockerfiles
+
+on:
+  pull_request:
+    branches: [main]
+    paths: &paths
+      - "**/Dockerfile*"
+      - .hadolint.yaml
+      - .github/workflows/lint-dockerfiles.yml
+  push:
+    branches: [main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: lint-dockerfiles-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint-dockerfiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          # Finds every file with exactly this name. A Dockerfile.<suffix> needs
+          # its own step.
+          dockerfile: Dockerfile
+          recursive: true
+          # Warnings are shown but do not fail the run, because the Dockerfiles
+          # from upstream have some. Use "warning" once those are fixed.
+          failure-threshold: error

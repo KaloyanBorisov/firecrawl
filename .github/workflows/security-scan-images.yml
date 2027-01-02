@@ -1,0 +1,148 @@
+# Builds each of this repository's images without publishing it, and checks the
+# system packages and dependencies inside against the OSV database. The full
+# reports are attached to the run.
+#
+# Vulnerabilities do not fail the run, because most come from the base images.
+# To make them fail it, set the repository variable IMAGE_SCAN_FAIL_ON_VULN to
+# "true". A scan that does not complete always fails.
+name: Security scan (images)
+
+on:
+  pull_request:
+    branches: [main]
+    # Each image's build context. Tests and docs are left out, as in
+    # build-selfhost-images.yml.
+    paths: &paths
+      - "**/Dockerfile*"
+      - apps/api/**
+      - apps/go-html-to-md-service/**
+      - apps/nuq-postgres/**
+      - apps/playwright-service-ts/**
+      - .github/workflows/security-scan-images.yml
+      - "!apps/**/*.md"
+      - "!apps/**/*.test.ts"
+      - "!apps/api/**/__tests__/**"
+  push:
+    branches: [main]
+    paths: *paths
+  schedule:
+    - cron: "0 4 * * 1" # Mondays, 04:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: security-scan-images-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  osv-docker-images:
+    name: osv-docker-images (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Add new Dockerfiles here. The names match the cache scopes in
+        # build-selfhost-images.yml, which does not build the Go service.
+        include:
+          - { name: firecrawl-api,                context: apps/api }
+          - { name: firecrawl-playwright-service, context: apps/playwright-service-ts }
+          - { name: firecrawl-nuq-postgres,       context: apps/nuq-postgres }
+          - { name: firecrawl-go-html-to-md,      context: apps/go-html-to-md-service }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ matrix.context }}
+          platforms: linux/amd64
+          push: false
+          load: true
+          provenance: false
+          build-args: |
+            GIT_SHA=${{ github.sha }}
+          tags: ${{ matrix.name }}:scan
+          cache-from: type=gha,scope=${{ matrix.name }}
+
+      - name: Save image to an archive
+        env:
+          IMAGE: ${{ matrix.name }}
+        run: docker save "${IMAGE}:scan" --output "${IMAGE}.tar"
+
+      # The scanner exits with an error both when it finds vulnerabilities and
+      # when it breaks. Only a completed scan writes results, which "Check
+      # results" relies on.
+      - name: Scan image (JSON)
+        id: scan
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            scan
+            image
+            --archive
+            --format=json
+            --output-file=${{ matrix.name }}.json
+            ${{ matrix.name }}.tar
+
+      - name: Scan image (HTML)
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            scan
+            image
+            --archive
+            --format=html
+            --output-file=${{ matrix.name }}.html
+            ${{ matrix.name }}.tar
+
+      - name: Scan image (table in this log)
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        continue-on-error: true
+        with:
+          scan-args: |-
+            scan
+            image
+            --archive
+            --format=table
+            ${{ matrix.name }}.tar
+
+      - name: Upload reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: osv-${{ matrix.name }}
+          path: |
+            ${{ matrix.name }}.json
+            ${{ matrix.name }}.html
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Check results
+        env:
+          IMAGE: ${{ matrix.name }}
+          SCAN_OUTCOME: ${{ steps.scan.outcome }}
+          FAIL_ON_VULN: ${{ vars.IMAGE_SCAN_FAIL_ON_VULN }}
+        run: |
+          for report in "${IMAGE}.json" "${IMAGE}.html"; do
+            if [ ! -s "${report}" ]; then
+              echo "::error::The scan did not write ${report}. See the scan steps for the cause."
+              exit 1
+            fi
+          done
+          if [ "${SCAN_OUTCOME}" = "failure" ]; then
+            if [ "${FAIL_ON_VULN}" = "true" ]; then
+              echo "::error::${IMAGE} has known vulnerabilities. See the osv-${IMAGE} artifact."
+              exit 1
+            fi
+            echo "::warning::${IMAGE} has known vulnerabilities. See the osv-${IMAGE} artifact."
+          fi
