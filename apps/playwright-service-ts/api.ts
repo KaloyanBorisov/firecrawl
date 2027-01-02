@@ -29,6 +29,7 @@ import {
   withProfileLock,
 } from './helpers/profiles';
 import { readContent, trackDocumentResponse } from './helpers/content';
+import { cookiesFromHeader, sendHeadersToSite } from './helpers/credentials';
 import { startDeadline } from './helpers/deadline';
 import { createBrowserManager } from './browser-manager';
 import {
@@ -693,49 +694,22 @@ app.post('/scrape', async (req: Request, res: Response) => {
         // host-only. Authenticated pages often 302 across sibling subdomains
         // (example.com -> app.example.com); a host-only cookie set for the
         // original host would not be sent to the redirect target, leaving the
-        // request unauthenticated. The Cookie header carries no domain info, so
-        // we apply the eTLD+1 — broad enough to follow the redirect, and these
-        // are first-party cookies being returned to their own origin anyway.
-        let cookieDomain: string | undefined;
-        try {
-          const host = new URL(url).hostname;
-          const labels = host.split('.');
-          cookieDomain = labels.length > 2 ? labels.slice(-2).join('.') : host;
-        } catch {
-          cookieDomain = undefined;
-        }
-        type SeedCookie = {
-          name: string;
-          value: string;
-          url?: string;
-          domain?: string;
-          path?: string;
-        };
-        const cookies = cookieHeader
-          .split(';')
-          .map((pair) => pair.trim())
-          .filter(Boolean)
-          .map((pair): SeedCookie | null => {
-            const eq = pair.indexOf('=');
-            if (eq === -1) return null;
-            const name = pair.slice(0, eq).trim();
-            const value = pair.slice(eq + 1).trim();
-            return cookieDomain
-              ? { name, value, domain: `.${cookieDomain}`, path: '/' }
-              : { name, value, url };
-          })
-          .filter((c): c is SeedCookie => c !== null);
-        if (cookies.length > 0) {
+        // request unauthenticated.
+        for (const cookie of cookiesFromHeader(cookieHeader, new URL(url))) {
           try {
-            await requestContext.addCookies(cookies);
-          } catch (error) {
-            console.warn('Failed to seed cookies from Cookie header:', error);
+            await requestContext.addCookies([cookie]);
+          } catch {
+            // The error can quote the cookie's value.
+            console.warn(
+              `Could not use the cookie "${cookie.name}" of the Cookie header`,
+            );
           }
         }
       }
 
       // Remove user-agent (already applied at the context level) and cookie
-      // (now seeded into the jar) before forwarding the rest verbatim.
+      // (now seeded into the jar) before sending the rest to the
+      // requested site. Other sites on the page must not get them.
       const filteredHeaders = Object.fromEntries(
         Object.entries(headers).filter(([k]) => {
           const lower = k.toLowerCase();
@@ -743,7 +717,12 @@ app.post('/scrape', async (req: Request, res: Response) => {
         }),
       );
       if (Object.keys(filteredHeaders).length > 0) {
-        await page.setExtraHTTPHeaders(filteredHeaders);
+        await sendHeadersToSite(
+          requestContext,
+          page,
+          filteredHeaders,
+          new URL(url),
+        );
       }
     }
 
