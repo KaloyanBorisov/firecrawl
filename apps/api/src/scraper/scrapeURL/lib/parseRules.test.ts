@@ -168,6 +168,12 @@ describe("parseRulesSchema", () => {
 });
 
 describe("parseHtmlWithRules", () => {
+  it("parses pages with broken surrogate pairs (GHSA-wp8c-jm64-5g84)", () => {
+    expect(
+      parseHtmlWithRules("<h1>a\udc00\udc01b</h1><p>after</p>", { text: "p" }),
+    ).toEqual({ text: "after" });
+  });
+
   const catalogHtml = `
     <html>
       <body>

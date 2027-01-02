@@ -45,3 +45,7 @@ overrides:
   # GHSA-4X64-245J-54H4 / GHSA-2XP8-P559-R942 / GHSA-9J36-46C5-8QFF: css-what
   # vulnerable >=3.0.0 <8.1.0; fixed in 8.1.0. Exact pin; cannot resolve to 9.x.
   "css-what@>=3.0.0 <8.1.0": "8.1.0"
+  # GHSA-42h4-gpjh-8xhf / GHSA-67qx-9g9r-35qr / GHSA-qx47-vpjg-465w /
+  # GHSA-5pwf-qwq7-cwxj / GHSA-f3vc-4w2g-4762 / GHSA-pvqx-4ghw-x6gp: fixed in
+  # 4.1.0. svgo's css-select@6 still asks for 3.x.
+  "domutils@<4.1.0": "4.1.2"
