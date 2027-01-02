@@ -29,6 +29,8 @@ let service: ChildProcess;
 let serviceUrl: string;
 let logs = '';
 let requested: string[] = [];
+// "host path" -> the credentials that arrived there
+let received: Record<string, string> = {};
 let releaseHeld: (() => void) | undefined;
 const openSockets = new Set<http.ServerResponse>();
 
@@ -76,9 +78,17 @@ before(async () => {
   site = http.createServer((req, res) => {
     const url = new URL(req.url!, 'http://site');
     requested.push(url.pathname);
+    received[`${req.headers.host!.split(':')[0]}${url.pathname}`] =
+      `${req.headers['x-api-key'] ?? ''}|${req.headers.authorization ?? ''}|${req.headers.cookie ?? ''}`;
     const html = (body: string, headers: http.OutgoingHttpHeaders = {}, status = 200) =>
       res.writeHead(status, { 'Content-Type': 'text/html', ...headers }).end(body);
     switch (url.pathname) {
+      case '/mixed':
+        return html(
+          `<script src="/app.js"></script><script src="${url.searchParams.get('other')}/app.js"></script>`,
+        );
+      case '/redirect':
+        return html('', { Location: url.searchParams.get('to')! }, 302);
       case '/actions':
         return html(ACTIONS_PAGE);
       case '/whoami':
@@ -446,6 +456,36 @@ test('gives up on a page that never stops reloading', async () => {
   });
   assert.equal(status, 500);
   assert.ok(Date.now() - started < 10_000);
+});
+
+const credentials = {
+  'X-Api-Key': 'key',
+  Authorization: 'Bearer token',
+  Cookie: 'sid=1',
+};
+const ALL = 'key|Bearer token|sid=1';
+
+test('headers and cookies go to the requested site only', async () => {
+  // The same server, but another site to the browser.
+  const other = siteUrl.replace('127.0.0.1', 'localhost');
+  received = {};
+  await scrape({
+    url: `${siteUrl}/mixed?other=${other}`,
+    headers: credentials,
+  });
+  assert.equal(received['127.0.0.1/mixed'], ALL);
+  assert.equal(received['127.0.0.1/app.js'], ALL);
+  assert.equal(received['localhost/app.js'], '||');
+
+  const redirect = (to: string) =>
+    scrape({
+      url: `${siteUrl}/redirect?to=${to}/whoami`,
+      headers: credentials,
+    });
+  await redirect(siteUrl);
+  assert.equal(received['127.0.0.1/whoami'], ALL);
+  await redirect(other);
+  assert.equal(received['localhost/whoami'], '||');
 });
 
 test('redacts credentials in request logs', async () => {

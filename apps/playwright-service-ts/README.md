@@ -46,6 +46,10 @@ curl -X POST http://localhost:3000/scrape \
 queued. When `check_selector` never appears, the response has a `selectorError`
 naming it instead of page content.
 
+`headers` and cookies are sent only to the site of `url` and its subdomains
+(`example.co.uk` for `www.example.co.uk`), not to other sites that the page loads
+from or redirects to. For an `https` URL they are not sent over `http` either.
+
 ## USING WITH FIRECRAWL
 
 Add `PLAYWRIGHT_MICROSERVICE_URL=http://localhost:3003/scrape` to `/apps/api/.env` to configure the API to use this Playwright microservice for scraping operations.
