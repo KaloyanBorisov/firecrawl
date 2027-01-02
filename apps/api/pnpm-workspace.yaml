@@ -119,6 +119,25 @@ overrides:
   # GHSA-4X64-245J-54H4 / GHSA-2XP8-P559-R942 / GHSA-9J36-46C5-8QFF: css-what
   # vulnerable >=3.0.0 <8.1.0; fixed in 8.1.0. Exact pin; cannot resolve to 9.x.
   "css-what@>=3.0.0 <8.1.0": "8.1.0"
+  # GHSA-wp8c-jm64-5g84 (parse5, fixed in 8.1.1) and GHSA-42h4-gpjh-8xhf /
+  # GHSA-67qx-9g9r-35qr / GHSA-qx47-vpjg-465w / GHSA-5pwf-qwq7-cwxj /
+  # GHSA-f3vc-4w2g-4762 / GHSA-pvqx-4ghw-x6gp (domutils, fixed in 4.1.0).
+  # cheerio 1.2.0 is the newest release and still asks for the older majors.
+  # These packages pass the same DOM nodes around, so they move together.
+  # Remove them all, with the domutils patch below, once a cheerio release asks
+  # for the fixed versions itself.
+  "parse5@<8.1.1": "8.1.1"
+  "parse5-htmlparser2-tree-adapter@<8.0.2": "8.0.2"
+  "parse5-parser-stream@<8.1.1": "8.1.1"
+  "domutils@<4.1.0": "4.1.2"
+  "domhandler@<6.0.0": "6.0.1"
+  "domelementtype@<3.0.0": "3.0.0"
+  "dom-serializer@<3.2.0": "3.2.0"
+  "htmlparser2@<12.0.0": "12.0.0"
+patchedDependencies:
+  # domutils 4 no longer exports isTag, which cheerio-select 2 and css-select 5
+  # call. Without it, every cheerio selector throws.
+  domutils@4.1.2: patches/domutils@4.1.2.patch
 allowBuilds:
   "@mendable/firecrawl-rs": true
   bigint-buffer: true
