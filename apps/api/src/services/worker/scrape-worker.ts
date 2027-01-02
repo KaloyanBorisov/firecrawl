@@ -35,7 +35,7 @@ import {
   addScrapeJob,
   addScrapeJobs,
 } from "../queue-jobs";
-import { parseHostname } from "../../lib/url-utils";
+import { isSameHost, parseHostname } from "../../lib/url-utils";
 import {
   detectSerpPage,
   serpScrapeWarning,
@@ -1345,19 +1345,6 @@ async function kickoffGetIndexLinks(
   return links;
 }
 
-// Custom headers only go to sitemaps on the crawl's own host, never to a
-// third-party host a robots.txt or sitemap index points at.
-function isSameHost(url: string, originUrl: string | undefined): boolean {
-  if (originUrl === undefined) {
-    return false;
-  }
-  try {
-    return new URL(url).hostname === new URL(originUrl).hostname;
-  } catch {
-    return false;
-  }
-}
-
 async function addKickoffSitemapJob(
   sitemapUrl: string,
   sourceJob: NuQJob<ScrapeJobKickoff | ScrapeJobKickoffSitemap>,
@@ -1732,6 +1719,7 @@ async function processKickoffSitemapJob(
       usOnly: crawler.usOnly,
       dataPolicy: crawler.dataPolicy,
       location: job.data.location,
+      // Never to a third-party host a robots.txt or sitemap index points at.
       headers: isSameHost(job.data.sitemapUrl, sc.originUrl)
         ? sc.scrapeOptions?.headers
         : undefined,

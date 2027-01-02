@@ -8,6 +8,7 @@ import {
 import type { Logger } from "winston";
 import { CostTracking } from "../../lib/cost-tracking";
 import { ScrapeJobTimeoutError } from "../../lib/error";
+import { isSameHost } from "../../lib/url-utils";
 import type { ScrapeOptions } from "../../controllers/v2/types";
 import type { Engine } from "../scrapeURL/engines";
 import type { DataPolicy, RequestContext } from "../../service/request-context";
@@ -115,6 +116,9 @@ export async function getLinksFromSitemap(
   abort?: AbortSignal,
   mock?: string,
 ): Promise<number> {
+  // The callbacks below name each listed sitemap "sitemapUrl" as well.
+  const parentUrl = sitemapUrl;
+
   if (sitemapsHit.size >= SITEMAP_LIMIT) {
     return 0;
   }
@@ -299,7 +303,9 @@ export async function getLinksFromSitemap(
                 usOnly,
                 dataPolicy,
                 location,
-                headers,
+                headers: isSameHost(sitemapUrl, parentUrl)
+                  ? headers
+                  : undefined,
                 maxAge,
               },
               logger,
@@ -334,7 +340,9 @@ export async function getLinksFromSitemap(
                 usOnly,
                 dataPolicy,
                 location,
-                headers,
+                headers: isSameHost(sitemapUrl, parentUrl)
+                  ? headers
+                  : undefined,
                 maxAge,
               },
               logger,
@@ -385,7 +393,9 @@ export async function getLinksFromSitemap(
                 usOnly,
                 dataPolicy,
                 location,
-                headers,
+                headers: isSameHost(sitemapUrl, parentUrl)
+                  ? headers
+                  : undefined,
                 maxAge,
               },
               logger,
