@@ -88,4 +88,34 @@ describe("WebCrawler tryFetchSitemapLinks", () => {
 
     expect(probed).toEqual(["https://example.com/custom-sitemap.xml"]);
   });
+
+  it("sends custom headers only to sitemaps on the crawl's own host", async () => {
+    const sent: Record<string, unknown> = {};
+    mockGetLinksFromSitemap.mockImplementation(
+      async ({ sitemapUrl, headers }) => {
+        sent[sitemapUrl] = headers;
+        return 0;
+      },
+    );
+    const headers = { Authorization: "Bearer token" };
+    const crawler = new WebCrawler({
+      jobId: "test-sitemap-headers",
+      initialUrl: "https://example.com/",
+      limit: 100,
+      headers,
+    });
+
+    // As robots.txt can name them.
+    for (const url of [
+      "https://example.com/own.xml",
+      "https://other.example/theirs.xml",
+    ]) {
+      await crawler["tryFetchSitemapLinks"](url, () => {});
+    }
+
+    expect(sent).toEqual({
+      "https://example.com/own.xml": headers,
+      "https://other.example/theirs.xml": undefined,
+    });
+  });
 });

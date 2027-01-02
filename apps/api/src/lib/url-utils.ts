@@ -141,3 +141,21 @@ export function extractBaseDomain(url: string): string | null {
     return null;
   }
 }
+
+/**
+ * Whether both URLs have the same host. A crawl's custom headers can hold
+ * credentials, so they only go to sitemaps on the crawl's own host.
+ */
+export function isSameHost(
+  url: string,
+  originUrl: string | undefined,
+): boolean {
+  if (originUrl === undefined) {
+    return false;
+  }
+  try {
+    return new URL(url).hostname === new URL(originUrl).hostname;
+  } catch {
+    return false;
+  }
+}

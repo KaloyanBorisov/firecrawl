@@ -20,7 +20,7 @@ import {
   filterUrl,
   matchPathPatterns,
 } from "@mendable/firecrawl-rs";
-import { extractBaseDomain } from "../../lib/url-utils";
+import { extractBaseDomain, isSameHost } from "../../lib/url-utils";
 import {
   describeCrawlScope,
   getCrawlScope,
@@ -973,7 +973,10 @@ export class WebCrawler {
             location: this.location,
             usOnly: this.usOnly,
             dataPolicy: this.dataPolicy,
-            headers: this.headers,
+            // robots.txt can name sitemaps on other hosts.
+            headers: isSameHost(targetSitemapUrl, this.initialUrl)
+              ? this.headers
+              : undefined,
           },
           this.logger,
           this.jobId,
