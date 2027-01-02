@@ -38,7 +38,7 @@ overrides:
   brace-expansion@>=5.0.0 <5.0.12: 5.0.12
   postcss@>=8.0.0 <8.5.26: 8.5.26
   nanoid@>=3.0.0 <3.3.18: 3.3.18
-  ws@>=7.0.0 <7.5.14: 7.5.14
+  ws@>=7.0.0 <7.5.16: 7.5.16
   ws@>=8.0.0 <8.23.0: 8.23.0
   form-data@>=2.0.0 <2.5.6: 2.5.6
   form-data@>=3.0.0 <3.0.5: 3.0.5
@@ -3940,8 +3940,8 @@ packages:
   wrappy@1.0.2:
     resolution: {integrity: sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==}
 
-  ws@7.5.14:
-    resolution: {integrity: sha512-u9Oi2nQ8SZnTUAf6spLLKF5TyqoG3Nbbrd4ai6Sjo4P24bycDewhQqtNMIg4bFpnpH/TD4qk4IuAVhT0HIIqug==}
+  ws@7.5.16:
+    resolution: {integrity: sha512-8CbXTtQSYrAg8TnuSFQ6ZDRN/hNd5hgzFIaB5M+qintUkMQdDJZ0tfKFUP7J4ZMpv4QKhSohzr+DJvxOJx75PQ==}
     engines: {node: '>=8.3.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -5806,7 +5806,7 @@ snapshots:
   express-ws@5.0.2(express@5.3.0):
     dependencies:
       express: 5.3.0
-      ws: 7.5.14
+      ws: 7.5.16
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -7107,7 +7107,7 @@ snapshots:
 
   wrappy@1.0.2: {}
 
-  ws@7.5.14: {}
+  ws@7.5.16: {}
 
   xml-name-validator@5.0.0: {}
 
