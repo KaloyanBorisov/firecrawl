@@ -22,6 +22,9 @@ const configSchema = z.object({
   ENV: z.string().optional(),
   HOST: z.string().default("localhost"),
   PORT: z.coerce.number().default(3002),
+  // Origins of web pages that may use the API, separated by commas. "*" allows
+  // all. See lib/cross-origin.ts.
+  CORS_ALLOWED_ORIGINS: delimitedList(",").optional(),
   IS_PRODUCTION: z.stringbool().optional(),
   IS_KUBERNETES: z.stringbool().optional(),
   FIRECRAWL_APP_HOST: z.string().default("firecrawl-app-service"),

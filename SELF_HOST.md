@@ -38,6 +38,12 @@ the services and configuration match the revision you checked out.
   endpoint, or Ollama when a feature needs it.
 - **Queue administration UI: off.** Enable it only with a strong
   `BULL_AUTH_KEY` and restricted network access.
+- **Web pages: may not use the API.** The API accepts every caller, so any page
+  open in your browser could otherwise scrape with your saved logins. Set
+  `CORS_ALLOWED_ORIGINS` to a comma-separated list such as
+  `https://app.example.com` to allow a page. This includes the queue UI when you
+  open it through a domain name. Programs such as SDKs and `curl` are not
+  affected.
 
 Get this baseline working before swapping backends or adding providers.
 
